@@ -1,0 +1,95 @@
+# Runs the whole suite on Linux, macOS and Windows, on Go 1.22 (the version in
+# go.mod) and on the latest stable Go. It is separate from ci.yml, which is
+# unchanged. Every step writes a log ending in "exit=N"; the logs are uploaded
+# even when a step fails. Nothing here skips a failing check.
+name: cross-platform
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, go ${{ matrix.go }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        go: ['1.22', 'stable']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Keep line endings as committed (LF): the default on Windows runners is to
+      # convert, which would break the shell script that wraps each step.
+      - name: keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+
+      - name: environment
+        run: |
+          { echo "runner: $RUNNER_OS $RUNNER_ARCH"; go version; go env GOOS GOARCH CGO_ENABLED CC; nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "NUMBER_OF_PROCESSORS=$NUMBER_OF_PROCESSORS"; (gcc --version 2>&1 | head -1) || echo "no gcc"; } 2>&1 | tee env.log
+
+      - name: go vet
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/logged.sh vet go vet ./...
+
+      - name: full suite (verbose)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/logged.sh full go test -count=1 -timeout 25m -v ./...
+
+      # The race detector needs cgo and a C compiler. It is required on Linux and
+      # macOS. Whether the Windows runner supports it is determined by running it
+      # there: a failure on Windows does not fail the job but is recorded in the
+      # log and in the summary, never hidden.
+      - name: race detector
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
+        env:
+          CGO_ENABLED: '1'
+        run: bash .github/scripts/logged.sh race go test -race -count=1 -timeout 25m -v ./...
+
+      - name: repeated at several CPU counts (all packages)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/logged.sh cpu go test -count=2 -cpu 1,2,4 -timeout 40m -v ./...
+
+      - name: focused locking, directory-sync, recovery, compaction and crash tests
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/logged.sh focus go test -count=3 -v -timeout 25m -run 'Lock|SyncDir|Recover|Replay|Open|Compact|Crash|Kill|Rename|Torn|Corrupt' ./...
+
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.os }}, Go ${{ matrix.go }}"
+            echo '| log | last line | tests passed | tests failed | tests skipped |'
+            echo '|---|---|---|---|---|'
+            for f in vet full race cpu focus; do
+              if [ -f "$f.log" ]; then
+                echo "| $f | $(tail -1 "$f.log") | $(grep -c '^--- PASS' "$f.log") | $(grep -c '^--- FAIL' "$f.log") | $(grep -c '^--- SKIP' "$f.log") |"
+              else
+                echo "| $f | not run | | | |"
+              fi
+            done
+            echo; echo '```'; cat env.log; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.os }}-go${{ matrix.go }}
+          path: '*.log'
+          retention-days: 30
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t ttl-kv:ci .
