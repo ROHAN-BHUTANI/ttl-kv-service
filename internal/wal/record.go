@@ -1,8 +1,9 @@
 // Package wal defines the on-disk record format for the TTL KV write-ahead log.
 //
 // record.go is a pure codec: it converts records to and from bytes and
-// validates them. writer.go appends encoded records to a File with a chosen
-// sync policy. Neither is used by the store yet, and neither opens files itself.
+// validates them, and opens no files. writer.go appends encoded records to a File
+// with a chosen sync policy; replay.go reads a log back; dirlock*.go and
+// rename*.go are the file-system helpers. internal/store uses all of them.
 //
 // File layout (all integers little-endian):
 //
