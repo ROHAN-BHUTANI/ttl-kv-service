@@ -83,6 +83,47 @@ func TestParseTTLMessages(t *testing.T) {
 	}
 }
 
+// Regression: an integer too large for int used to be reported as a generic
+// syntax error ("must be a non-negative integer"). It is a well-formed integer,
+// so it must get the maximum-TTL (range) error. A huge negative integer is
+// still a syntax error because negative ttl values are never valid.
+func TestParseTTLIntegerOverflowIsRangeError(t *testing.T) {
+	cases := []struct {
+		in   string
+		want error
+	}{
+		{"99999999999999999999", errTTLRange},   // does not fit in int
+		{"+99999999999999999999", errTTLRange},  // explicit plus sign
+		{"9223372036854775808", errTTLRange},    // MaxInt64 + 1
+		{"-99999999999999999999", errTTLSyntax}, // huge negative: never valid
+		{"-1", errTTLSyntax},
+		{"abc", errTTLSyntax},
+		{"1e3", errTTLSyntax},
+	}
+	for _, tc := range cases {
+		if _, err := parseTTL(tc.in); !errors.Is(err, tc.want) {
+			t.Fatalf("parseTTL(%q) error = %v, want %v", tc.in, err, tc.want)
+		}
+	}
+}
+
+// The HTTP response for an integer that does not fit in int must still be 400,
+// and must carry the maximum-TTL message rather than the generic one.
+func TestHugeIntegerTTLResponseNamesTheMaximum(t *testing.T) {
+	h := New(store.New()).Handler()
+	rec := do(t, h, "PUT", "/v1/keys/k?ttl=99999999999999999999", "v")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("got %d, want 400", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "must not exceed") {
+		t.Fatalf("expected the maximum-ttl message, got %s", body)
+	}
+	rec = do(t, h, "PUT", "/v1/keys/k?ttl=-99999999999999999999", "v")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "non-negative integer") {
+		t.Fatalf("huge negative ttl: got %d %s, want 400 with the non-negative message", rec.Code, rec.Body.String())
+	}
+}
+
 // Property: parseTTL never panics, and any accepted value is within [0, MaxTTL].
 func FuzzParseTTL(f *testing.F) {
 	for _, s := range []string{"", "0", "1", "-1", "abc", "9223372037", "9223372036854775807",
@@ -192,6 +233,13 @@ func TestConcurrentPutGetDeleteOverHTTP(t *testing.T) {
 					h.ServeHTTP(rec, httptest.NewRequest("DELETE", key, nil))
 					if rec.Code != http.StatusNoContent {
 						errs <- fmt.Sprintf("delete %s: %d", key, rec.Code)
+						return
+					}
+					// 204 alone does not prove the key is gone: verify it.
+					rec = httptest.NewRecorder()
+					h.ServeHTTP(rec, httptest.NewRequest("GET", key, nil))
+					if rec.Code != http.StatusNotFound {
+						errs <- fmt.Sprintf("get %s after delete: %d, want 404", key, rec.Code)
 						return
 					}
 				}

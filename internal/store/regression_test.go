@@ -182,12 +182,26 @@ func TestRunJanitorRemovesExpiredAndStopsOnCancel(t *testing.T) {
 	done := make(chan struct{})
 	go func() { s.RunJanitor(ctx, 5*time.Millisecond); close(done) }()
 
+	// Inspect the map directly: calling Get("short") would remove it lazily and
+	// hide whether the janitor did the work.
+	has := func(key string) bool {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		_, ok := s.data[key]
+		return ok
+	}
 	deadline := time.Now().Add(2 * time.Second)
-	for s.Len() != 1 {
+	for has("short") {
 		if time.Now().After(deadline) {
-			t.Fatalf("janitor did not remove the expired key, len=%d", s.Len())
+			t.Fatal("janitor did not remove the expired key \"short\"")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if !has("long") {
+		t.Fatal("janitor must keep the unexpired key \"long\"")
+	}
+	if s.Len() != 1 {
+		t.Fatalf("len=%d, want exactly 1 (only \"long\" left)", s.Len())
 	}
 	cancel()
 	select {

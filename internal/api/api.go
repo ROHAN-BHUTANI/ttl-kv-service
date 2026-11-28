@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -81,7 +82,16 @@ func parseTTL(q string) (time.Duration, error) {
 		return 0, nil
 	}
 	secs, err := strconv.Atoi(q)
-	if err != nil || secs < 0 {
+	if err != nil {
+		// A well-formed positive integer that does not fit in int is a range
+		// problem, not a syntax problem. A huge negative one stays a syntax
+		// error because negative ttl values are never valid.
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(q, "-") {
+			return 0, errTTLRange
+		}
+		return 0, errTTLSyntax
+	}
+	if secs < 0 {
 		return 0, errTTLSyntax
 	}
 	if int64(secs) > maxTTLSeconds {
