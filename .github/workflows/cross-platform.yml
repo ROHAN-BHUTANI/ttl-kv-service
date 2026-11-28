@@ -18,6 +18,14 @@ jobs:
         go: ['1.22', 'stable']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # Go 1.22's linker does not write the Mach-O LC_UUID load command unless
+      # asked to (-B), and current macOS refuses to start a binary that uses the
+      # network (every test binary that imports net/http, and the server binary the
+      # process tests build) without one: "dyld: missing LC_UUID load command".
+      # Go 1.23+ writes it by default, so this applies to Go 1.22 on macOS only.
+      # It is a toolchain flag; no application code or test is changed or skipped.
+      GOFLAGS: ${{ (matrix.os == 'macos-latest' && matrix.go == '1.22') && '-ldflags=-B=gobuildid' || '' }}
     defaults:
       run:
         shell: bash
@@ -34,7 +42,18 @@ jobs:
 
       - name: environment
         run: |
-          { echo "runner: $RUNNER_OS $RUNNER_ARCH"; go version; go env GOOS GOARCH CGO_ENABLED CC; nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "NUMBER_OF_PROCESSORS=$NUMBER_OF_PROCESSORS"; (gcc --version 2>&1 | head -1) || echo "no gcc"; } 2>&1 | tee env.log
+          { echo "runner: $RUNNER_OS $RUNNER_ARCH"; (sw_vers 2>/dev/null || true); echo "GOFLAGS=$GOFLAGS"; go version; go env GOOS GOARCH CGO_ENABLED CC; nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "NUMBER_OF_PROCESSORS=$NUMBER_OF_PROCESSORS"; (gcc --version 2>&1 | head -1) || echo "no gcc"; } 2>&1 | tee env.log
+
+      - name: macOS diagnosis (is LC_UUID present, does a network test binary start)
+        if: ${{ runner.os == 'macOS' && !cancelled() }}
+        run: |
+          {
+            go test -c -o "$RUNNER_TEMP/api.test" ./internal/api
+            echo "LC_UUID load commands in api.test: $(otool -l "$RUNNER_TEMP/api.test" | grep -c LC_UUID)"
+            "$RUNNER_TEMP/api.test" -test.run 'TestStartingServer' -test.v 2>&1 | tail -3
+            echo "api.test exit=${PIPESTATUS[0]}"
+          } 2>&1 | tee macos-diagnosis.log
+          true
 
       - name: go vet
         if: ${{ !cancelled() }}
@@ -70,7 +89,7 @@ jobs:
             echo "### ${{ matrix.os }}, Go ${{ matrix.go }}"
             echo '| log | last line | tests passed | tests failed | tests skipped |'
             echo '|---|---|---|---|---|'
-            for f in vet full race cpu focus; do
+            for f in vet full race cpu focus macos-diagnosis; do
               if [ -f "$f.log" ]; then
                 echo "| $f | $(tail -1 "$f.log") | $(grep -c '^--- PASS' "$f.log") | $(grep -c '^--- FAIL' "$f.log") | $(grep -c '^--- SKIP' "$f.log") |"
               else
