@@ -3,7 +3,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"expvar"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -63,20 +65,46 @@ func count(next http.Handler) http.Handler {
 	})
 }
 
+// maxTTLSeconds is the largest ttl the API accepts, in seconds.
+const maxTTLSeconds = int64(store.MaxTTL / time.Second)
+
+var (
+	errTTLSyntax = errors.New("ttl must be a non-negative integer (seconds)")
+	errTTLRange  = fmt.Errorf("ttl must not exceed %d seconds", maxTTLSeconds)
+)
+
+// parseTTL converts the ?ttl= query value into a duration. An empty value
+// means "no expiry". Converting before range-checking would overflow
+// time.Duration for large inputs, so the range check happens on the integer.
+func parseTTL(q string) (time.Duration, error) {
+	if q == "" {
+		return 0, nil
+	}
+	secs, err := strconv.Atoi(q)
+	if err != nil || secs < 0 {
+		return 0, errTTLSyntax
+	}
+	if int64(secs) > maxTTLSeconds {
+		return 0, errTTLRange
+	}
+	return time.Duration(secs) * time.Second, nil
+}
+
 func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	var ttl time.Duration
-	if q := r.URL.Query().Get("ttl"); q != "" {
-		secs, err := strconv.Atoi(q)
-		if err != nil || secs < 0 {
-			httpError(w, "ttl must be a non-negative integer (seconds)", http.StatusBadRequest)
-			return
-		}
-		ttl = time.Duration(secs) * time.Second
+	ttl, err := parseTTL(r.URL.Query().Get("ttl"))
+	if err != nil {
+		httpError(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxValueBytes))
 	if err != nil {
-		httpError(w, "value too large or unreadable (max 1 MiB)", http.StatusRequestEntityTooLarge)
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			httpError(w, "value too large (max 1 MiB)", http.StatusRequestEntityTooLarge)
+			return
+		}
+		httpError(w, "could not read request body", http.StatusBadRequest)
 		return
 	}
 	s.store.Set(key, body, ttl)
