@@ -5,8 +5,11 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
+
+	"github.com/ROHAN-BHUTANI/ttl-kv-service/internal/wal"
 )
 
 type entry struct {
@@ -18,16 +21,52 @@ func (e entry) expired(now time.Time) bool {
 	return !e.expiresAt.IsZero() && !now.Before(e.expiresAt)
 }
 
-// Store is safe for concurrent use.
-type Store struct {
-	mu   sync.RWMutex
-	data map[string]entry
-	now  func() time.Time // injectable clock for tests
+// Log receives a record of every mutation before the mutation is applied.
+// *wal.Writer satisfies it.
+type Log interface {
+	Append(wal.Record) error
 }
 
-// New returns an empty Store.
+// Store is safe for concurrent use.
+//
+// A Store created with New is purely in memory. A Store created with
+// NewWithLog records every Set and Delete in a Log, with this ordering:
+//
+//  1. the record is appended to the log;
+//  2. only if that succeeded, the change is applied to memory;
+//  3. only then does Set or Delete return nil.
+//
+// A mutation whose append fails is therefore never applied and never
+// acknowledged, and its error is returned to the caller. (After a failed append
+// the record may still be in the log; see wal.Writer. An unacknowledged write
+// can reappear after a restart.) Mutations are serialised so the order of
+// records in the log equals the order in which they take effect in memory.
+// Reads do not wait for the log: they only take the memory lock, which is held
+// just for the in-memory step, never while the log is being written or synced.
+//
+// Removing an expired key (lazily on read, or by the janitor) is not logged,
+// because a key's expiry is an absolute time stored with its Set record.
+type Store struct {
+	mu   sync.RWMutex // guards data
+	data map[string]entry
+	now  func() time.Time // injectable clock for tests
+
+	log Log        // nil: persistence disabled
+	wmu sync.Mutex // serialises mutations when log != nil (log order == apply order)
+}
+
+// New returns an empty in-memory Store with no log.
 func New() *Store {
 	return &Store{data: make(map[string]entry), now: time.Now}
+}
+
+// NewWithLog returns an empty Store that records every mutation in l before
+// applying it. It does not read anything from l: restoring state from an
+// existing log is a separate step.
+func NewWithLog(l Log) *Store {
+	s := New()
+	s.log = l
+	return s
 }
 
 // MaxTTL is the longest time-to-live the store will honour (10 years). A
@@ -37,7 +76,10 @@ const MaxTTL = 10 * 365 * 24 * time.Hour
 
 // Set stores value under key. A ttl <= 0 means the key never expires. A ttl
 // above MaxTTL is clamped to MaxTTL.
-func (s *Store) Set(key string, value []byte, ttl time.Duration) {
+//
+// It returns an error only when the store has a log and the log refused the
+// record; in that case nothing was changed. A store without a log never fails.
+func (s *Store) Set(key string, value []byte, ttl time.Duration) error {
 	e := entry{value: append([]byte(nil), value...)}
 	if ttl > 0 {
 		if ttl > MaxTTL {
@@ -45,9 +87,26 @@ func (s *Store) Set(key string, value []byte, ttl time.Duration) {
 		}
 		e.expiresAt = s.now().Add(ttl)
 	}
-	s.mu.Lock()
+	if s.log == nil {
+		s.mu.Lock()
+		s.data[key] = e
+		s.mu.Unlock()
+		return nil
+	}
+
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	rec := wal.Record{Op: wal.OpSet, Key: key, Value: e.value}
+	if !e.expiresAt.IsZero() {
+		rec.ExpiresAt = e.expiresAt.UnixNano()
+	}
+	if err := s.log.Append(rec); err != nil { // 1. log
+		return fmt.Errorf("store: set %q not applied: %w", key, err)
+	}
+	s.mu.Lock() // 2. apply
 	s.data[key] = e
 	s.mu.Unlock()
+	return nil // 3. acknowledge
 }
 
 // Get returns the value and true if the key exists and has not expired.
@@ -80,13 +139,33 @@ func (s *Store) deleteIfExpired(key string, now time.Time) {
 	s.mu.Unlock()
 }
 
-// Delete removes key and reports whether it was present.
-func (s *Store) Delete(key string) bool {
-	s.mu.Lock()
+// Delete removes key and reports whether it was present. Like Set, it returns
+// an error only when the store has a log that refused the record, in which case
+// nothing was removed. Deleting a key that is not present writes no log record.
+func (s *Store) Delete(key string) (bool, error) {
+	if s.log == nil {
+		s.mu.Lock()
+		_, ok := s.data[key]
+		delete(s.data, key)
+		s.mu.Unlock()
+		return ok, nil
+	}
+
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.mu.RLock()
 	_, ok := s.data[key]
+	s.mu.RUnlock()
+	if !ok {
+		return false, nil
+	}
+	if err := s.log.Append(wal.Record{Op: wal.OpDelete, Key: key}); err != nil { // 1. log
+		return false, fmt.Errorf("store: delete %q not applied: %w", key, err)
+	}
+	s.mu.Lock() // 2. apply
 	delete(s.data, key)
 	s.mu.Unlock()
-	return ok
+	return true, nil // 3. acknowledge
 }
 
 // Len returns the number of stored (possibly not yet swept) entries.

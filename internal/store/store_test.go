@@ -19,13 +19,13 @@ func TestSetGetDelete(t *testing.T) {
 	if v, ok := s.Get("a"); !ok || string(v) != "1" {
 		t.Fatalf("got %q,%v", v, ok)
 	}
-	if !s.Delete("a") {
+	if ok, _ := s.Delete("a"); !ok {
 		t.Fatal("expected delete to report true")
 	}
 	if _, ok := s.Get("a"); ok {
 		t.Fatal("key should be gone")
 	}
-	if s.Delete("a") {
+	if ok, _ := s.Delete("a"); ok {
 		t.Fatal("second delete should report false")
 	}
 }

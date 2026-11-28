@@ -117,7 +117,10 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "could not read request body", http.StatusBadRequest)
 		return
 	}
-	s.store.Set(key, body, ttl)
+	if err := s.store.Set(key, body, ttl); err != nil {
+		httpError(w, "storage failure: the write was not applied", http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -132,7 +135,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) del(w http.ResponseWriter, r *http.Request) {
-	if !s.store.Delete(r.PathValue("key")) {
+	existed, err := s.store.Delete(r.PathValue("key"))
+	if err != nil {
+		httpError(w, "storage failure: the delete was not applied", http.StatusInternalServerError)
+		return
+	}
+	if !existed {
 		httpError(w, "key not found", http.StatusNotFound)
 		return
 	}
