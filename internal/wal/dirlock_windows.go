@@ -49,7 +49,9 @@ func platformUnlock(f *os.File) error {
 // SyncDir checks that dir exists. Windows has no way to flush a directory, so
 // the durability of a newly created file's directory entry is weaker here than
 // on Unix: it is whatever NTFS journaling provides. This is a documented
-// limitation, and the crash guarantees are verified on Linux.
+// limitation. wal.Rename compensates for the rename step of a compaction with
+// MOVEFILE_WRITE_THROUGH; the creation of the very first log has no such help.
+// None of this has been exercised across a power loss on any platform.
 func SyncDir(dir string) error {
 	fi, err := os.Stat(dir)
 	if err != nil {

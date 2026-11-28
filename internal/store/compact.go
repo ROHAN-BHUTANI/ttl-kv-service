@@ -19,6 +19,9 @@ const tmpSuffix = ".tmp"
 var (
 	// ErrNotPersistent is returned by Compact on a store that has no log.
 	ErrNotPersistent = errors.New("store: compaction needs a persistent store")
+	// ErrMissingLog is returned by Open when the log is absent but a compaction
+	// file is present. Open never deletes that file in this case.
+	ErrMissingLog = errors.New("log file missing next to a compaction file")
 	// ErrStoreClosed is returned by Compact after Close.
 	ErrStoreClosed = errors.New("store: closed")
 )

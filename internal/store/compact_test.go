@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -929,4 +930,25 @@ func TestRepairAfterAFailedReplaceRefusesATruncatedLog(t *testing.T) {
 		t.Fatalf("Compact err = %v, LogFailure = %v; want both set", err, s.LogFailure())
 	}
 	s.Close()
+}
+
+// A compaction file with no log beside it cannot come from a crash of this code.
+// Open must not delete it and start empty.
+func TestOpenRefusesACompactionFileWithoutALogAndDeletesNothing(t *testing.T) {
+	dir := t.TempDir()
+	snapshot, _ := buildLogFile(t, []wal.Record{set("precious", "1")})
+	if err := os.WriteFile(tmpPath(dir), snapshot, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(fastOpts(dir))
+	if s != nil || !errors.Is(err, ErrMissingLog) {
+		t.Fatalf("Open = %v, %v; want ErrMissingLog", s, err)
+	}
+	if got, rerr := os.ReadFile(tmpPath(dir)); rerr != nil || !bytes.Equal(got, snapshot) {
+		t.Fatalf("the compaction file was touched: %v", rerr)
+	}
+	if exists(logPath(dir)) {
+		t.Fatal("an empty log was created")
+	}
+	assertDirFree(t, dir)
 }

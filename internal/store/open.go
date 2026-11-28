@@ -78,7 +78,7 @@ func realDeps() deps {
 		now:     time.Now,
 		syncDir: wal.SyncDir,
 		remove:  os.Remove,
-		rename:  os.Rename,
+		rename:  wal.Rename,
 		openFile: func(path string) (file, error) {
 			return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 		},
@@ -134,6 +134,15 @@ func open(opts Options, d deps) (*Store, error) {
 		return nil, fmt.Errorf("store: cannot own data directory %s: %w", opts.Dir, err)
 	}
 	path := filepath.Join(opts.Dir, logFileName)
+	// A compaction file next to a log that is missing is not a crash this code can
+	// produce (the log is replaced by rename, never deleted first). Refuse to start
+	// rather than discard what may be the only copy and begin with an empty log.
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		if _, terr := os.Stat(path + tmpSuffix); terr == nil {
+			lock.Unlock()
+			return nil, fmt.Errorf("store: %w: %s is missing but %s exists; refusing to start (inspect both files)", ErrMissingLog, path, path+tmpSuffix)
+		}
+	}
 	// A leftover compaction file is never part of the log: the rename that would
 	// have made it so did not happen. Discard it.
 	if err := d.remove(path + tmpSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
