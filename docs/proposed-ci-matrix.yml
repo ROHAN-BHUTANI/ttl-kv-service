@@ -1,0 +1,47 @@
+# PROPOSED, NOT COMMITTED: a replacement for .github/workflows/ci.yml to run after the first approved push.
+# It executes the whole suite on Linux, macOS and Windows, on Go 1.22 (the version in go.mod and the current CI,
+# which also catches any standard-library API newer than 1.22) and on the latest stable Go, with the race detector,
+# repeated and at several CPU counts, and uploads the full logs. The race step needs cgo: ubuntu and macOS runners
+# have a C toolchain; whether the Windows runner's does is NOT checked here, so that cell may need adjusting.
+# Nothing in this file has been run.
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        go: ['1.22', 'stable']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '${{ matrix.go }}'}
+      - run: go vet ./...
+      - name: full suite, verbose, with exit code in the log
+        shell: bash
+        run: |
+          set +e
+          go test -count=1 -v ./... 2>&1 | tee full.log
+          echo "exit=${PIPESTATUS[0]}" | tee -a full.log
+          exit ${PIPESTATUS[0]}
+      - name: race detector
+        shell: bash
+        run: go test -race -count=1 ./... 2>&1 | tee race.log; exit ${PIPESTATUS[0]}
+      - name: repeated, varied CPU counts
+        shell: bash
+        run: go test -count=3 -cpu 1,2,4 ./internal/... 2>&1 | tee cpu.log; exit ${PIPESTATUS[0]}
+      - name: locking, directory sync, recovery and compaction tests, by name
+        shell: bash
+        run: go test -count=3 -v -run 'Lock|SyncDir|Recover|Replay|Open|Compact|Crash|Kill|Rename' ./internal/... ./cmd/... 2>&1 | tee focus.log; exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.os }}-go${{ matrix.go }}
+          path: '*.log'
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t ttl-kv:ci .

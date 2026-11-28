@@ -196,15 +196,17 @@ What would justify it: a real workload with concurrent durable writes whose late
 
 Verification status of the persistence code, by what was **executed** (compiling is not verification):
 
-| | Windows 11 | Linux (Docker, kernel in a WSL2 VM, Go 1.27) | macOS |
+| | Windows 11 | Linux (Docker, WSL2 VM, Go 1.27) | macOS |
 | --- | --- | --- | --- |
-| Full test suite | run, repeated | run, repeated (x5) | **not run** |
-| Race detector | **not run** (no C compiler) | run (x1 all packages, x3 internal) | **not run** |
-| Directory lock (real multi-process, kill) | run | run | **not run** |
-| Directory fsync | not possible (no-op) | executed, but in a VM; not a power-loss test | **not run** |
-| Crash tests (kill -9 of the real server, torn tail, corruption, compaction) | run | run | **not run** |
+| `go vet ./...`, gofmt | clean | clean | `go vet` only (cross-compile) |
+| Full suite | 236 pass, 2 skip; repeated at `-cpu 1,4,12` x2 | 237 pass, 1 skip; repeated x5 and at `-cpu 1,2,4` x2 | **not run** |
+| Race detector | **not run** (no C compiler) | clean: all packages x1 (0 data races reported), internal x3 | **not run** |
+| Directory lock, recovery, compaction, crash tests (real-process kill) | run | run (also 297 focused test runs, x3) | **not run** |
+| Directory fsync | impossible (no-op) | executed, but in a VM; not a power-loss test | **not run** |
 | SIGTERM shutdown test | skipped (cannot signal a child) | run | **not run** |
 | Benchmarks | run (numbers above) | not collected | not collected |
+
+The skips are the SIGTERM test (Windows only) and a test helper that only runs as a child process (both OSes). Complete logs with exit codes were captured for these runs; a GitHub Actions matrix that would execute the suite on macOS (and on Go 1.22, the version in `go.mod` and CI) after a push is proposed in [docs/proposed-ci-matrix.yml](docs/proposed-ci-matrix.yml); it has not been run.
 
 - macOS has only been type-checked (`go vet`, test binary compiles); its `flock` and directory-sync paths share code with Linux but nothing was run there. Note that on macOS `fsync` does not by itself flush the drive cache; Go's `File.Sync` issues `F_FULLFSYNC`, which this project relies on but has not exercised.
 - No test here simulates a power loss. Process-kill tests prove recovery from a crashed *process*; they say nothing about data the OS had accepted but not written to the device. Durability across power loss rests on `fsync` working on your storage.
