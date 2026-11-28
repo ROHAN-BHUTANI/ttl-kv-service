@@ -102,18 +102,45 @@ type fakeTicker struct {
 	c        chan time.Time
 	interval atomic.Int64
 	stopped  atomic.Bool
+	handled  atomic.Int64  // ticks the writer has finished handling
+	wake     chan struct{} // signalled whenever handled increases
 }
 
-func newFakeTicker() *fakeTicker { return &fakeTicker{c: make(chan time.Time)} }
+func newFakeTicker() *fakeTicker {
+	return &fakeTicker{c: make(chan time.Time), wake: make(chan struct{}, 1)}
+}
+
+// tickHandled is passed to newWriter: the writer calls it after each tick.
+func (t *fakeTicker) tickHandled() {
+	t.handled.Add(1)
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
 
 func (t *fakeTicker) make(d time.Duration) (<-chan time.Time, func()) {
 	t.interval.Store(int64(d))
 	return t.c, func() { t.stopped.Store(true) }
 }
 
-// tick delivers one tick, then a second one. The loop handles ticks one at a
-// time, so when the second send completes the first has been fully processed.
-func (t *fakeTicker) tick() { t.c <- time.Time{}; t.c <- time.Time{} }
+// tick delivers one tick and returns only when the writer has finished handling
+// it. (Sending a second tick instead, as an earlier version did, proves only that
+// the first is finished: the second is then still running while the test goes on
+// to write, and if it runs after the next Append it performs a sync the test did
+// not expect. That made TestIntervalTickSyncsOnlyWhenDirty fail a few times in
+// 20,000 runs on a multi-core machine.)
+func (t *fakeTicker) tick() {
+	before := t.handled.Load()
+	t.c <- time.Time{}
+	for t.handled.Load() == before {
+		select {
+		case <-t.wake:
+		case <-time.After(10 * time.Second): // failure path only
+			panic("the writer did not finish handling a tick")
+		}
+	}
+}
 
 func newAlways(t *testing.T, f *fakeFile, header bool) *Writer {
 	t.Helper()
@@ -127,7 +154,7 @@ func newAlways(t *testing.T, f *fakeFile, header bool) *Writer {
 func newInterval(t *testing.T, f *fakeFile, header bool) (*Writer, *fakeTicker) {
 	t.Helper()
 	tk := newFakeTicker()
-	w, err := newWriter(f, Options{Policy: SyncInterval, Interval: time.Minute, WriteHeader: header}, tk.make)
+	w, err := newWriter(f, Options{Policy: SyncInterval, Interval: time.Minute, WriteHeader: header}, tk.make, tk.tickHandled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +259,7 @@ func TestNewWriterRejectsInvalidOptions(t *testing.T) {
 func TestNewWriterStartsNoGoroutineOnFailure(t *testing.T) {
 	f := &fakeFile{writeFn: func([]byte) (int, error) { return 0, errBoom }}
 	tk := newFakeTicker()
-	w, err := newWriter(f, Options{Policy: SyncInterval, Interval: time.Second, WriteHeader: true}, tk.make)
+	w, err := newWriter(f, Options{Policy: SyncInterval, Interval: time.Second, WriteHeader: true}, tk.make, nil)
 	if w != nil || !errors.Is(err, errBoom) || !errors.Is(err, ErrFailed) {
 		t.Fatalf("got %v, %v; want nil writer and the header write failure", w, err)
 	}
@@ -246,7 +273,7 @@ func TestNewWriterStartsNoGoroutineOnFailure(t *testing.T) {
 
 func TestIntervalIsPassedToTheTicker(t *testing.T) {
 	tk := newFakeTicker()
-	w, err := newWriter(&fakeFile{}, Options{Policy: SyncInterval, Interval: 250 * time.Millisecond}, tk.make)
+	w, err := newWriter(&fakeFile{}, Options{Policy: SyncInterval, Interval: 250 * time.Millisecond}, tk.make, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

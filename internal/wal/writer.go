@@ -141,12 +141,14 @@ func NewWriter(f File, opts Options) (*Writer, error) {
 	return newWriter(f, opts, func(d time.Duration) (<-chan time.Time, func()) {
 		t := time.NewTicker(d)
 		return t.C, t.Stop
-	})
+	}, nil)
 }
 
 // newWriter is NewWriter with an injectable tick source so tests need no real
-// timers. newTicker returns the tick channel and a function that stops it.
-func newWriter(f File, opts Options, newTicker func(time.Duration) (<-chan time.Time, func())) (*Writer, error) {
+// timers. newTicker returns the tick channel and a function that stops it. If
+// tickHandled is not nil it is called after each tick has been fully handled, so
+// a test can tell that a tick it delivered is finished and not still running.
+func newWriter(f File, opts Options, newTicker func(time.Duration) (<-chan time.Time, func()), tickHandled func()) (*Writer, error) {
 	if f == nil {
 		return nil, fmt.Errorf("%w: nil file", ErrInvalidOptions)
 	}
@@ -167,7 +169,7 @@ func newWriter(f File, opts Options, newTicker func(time.Duration) (<-chan time.
 		tick, stopTicker := newTicker(opts.Interval)
 		w.stop = make(chan struct{})
 		w.done = make(chan struct{})
-		go w.syncLoop(tick, stopTicker)
+		go w.syncLoop(tick, stopTicker, tickHandled)
 	}
 	return w, nil
 }
@@ -222,13 +224,16 @@ func (w *Writer) failLocked(cause error) error {
 
 // syncLoop is the SyncInterval background goroutine. It exits when stop is
 // closed; Close waits for it through done.
-func (w *Writer) syncLoop(tick <-chan time.Time, stopTicker func()) {
+func (w *Writer) syncLoop(tick <-chan time.Time, stopTicker func(), tickHandled func()) {
 	defer close(w.done)
 	defer stopTicker()
 	for {
 		select {
 		case <-tick:
 			w.backgroundSync()
+			if tickHandled != nil {
+				tickHandled()
+			}
 		case <-w.stop:
 			return
 		}
