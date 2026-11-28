@@ -19,7 +19,7 @@ flowchart LR
 ```
 
 - `internal/store`: map guarded by `sync.RWMutex`; values copied on read and write; TTL checked lazily on read plus a background janitor sweep; injectable clock for deterministic tests.
-- `internal/api`: routes using Go 1.22 `ServeMux` patterns; 1 MiB value limit (and, with persistence, a 64 KiB key limit); `/healthz` (liveness), `/readyz` (readiness), `/metrics` (expvar counters).
+- `internal/api`: routes using Go 1.22 `ServeMux` patterns; 1 MiB value limit and a 64 KiB key limit; `/healthz` (liveness), `/readyz` (readiness), `/metrics` (expvar counters).
 - `internal/wal`: the write-ahead log (record codec, writer with fsync policies, strict replay, directory lock). Optional; see "Persistence and crash recovery".
 - `cmd/server`: timeouts on the HTTP server; on SIGTERM it flips readiness to failing, waits 3 s so the Service stops routing to the pod, then drains in-flight requests.
 
@@ -27,7 +27,7 @@ flowchart LR
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| PUT | `/v1/keys/{key}?ttl=SECONDS` | Store the request body. `ttl` optional; 0 or absent means no expiry; maximum 315360000 seconds (10 years). 204 on success; 400 for a non-integer, negative or too-large `ttl`, an unreadable body, or (only with persistence) a key over 64 KiB; 413 if the value exceeds 1 MiB; 500 if the log refused the write (persistence only); 503 while the service is still recovering. |
+| PUT | `/v1/keys/{key}?ttl=SECONDS` | Store the request body. `ttl` optional; 0 or absent means no expiry; maximum 315360000 seconds (10 years). 204 on success; 400 for a non-integer, negative or too-large `ttl`, an unreadable body, or a key over 64 KiB; 413 if the value exceeds 1 MiB; 500 if the log refused the write (persistence only); 503 while the service is still recovering. |
 | GET | `/v1/keys/{key}` | 200 with the value, or 404 if missing or expired. |
 | DELETE | `/v1/keys/{key}` | 204, 404 if missing, 500 if the log refused the delete (persistence only). |
 | GET | `/healthz`, `/readyz`, `/metrics` | Liveness, readiness (503 while recovering, draining, or after a permanent log failure), counters. |
@@ -91,7 +91,7 @@ Expiry times are stored as absolute wall-clock times, so a key's deadline is not
 ### Limits (consistent between the API and the log)
 
 - Value: 1 MiB. Larger: `413` in every mode.
-- Key: **64 KiB when persistence is on**, enforced with `400 {"error":"key too long (max 65536 bytes)"}` before the body is read. With persistence off there is no key limit (existing behaviour, bounded only by Go's HTTP header limit of about 1 MiB). Consequence: enabling persistence on a deployment that used keys of 64 KiB or more makes those requests fail with `400`.
+- Key: **64 KiB in every mode**, enforced with `400 {"error":"key too long (max 65536 bytes)"}` before the body is read. This is the largest key the log format can record, and it applies with persistence off as well so that enabling persistence never changes which requests are valid. **Compatibility note:** earlier versions had no key limit in memory mode (bounded only by Go's HTTP header limit of about 1 MiB), so clients using keys of 64 KiB or more now get `400`.
 
 ### Recovery on start
 

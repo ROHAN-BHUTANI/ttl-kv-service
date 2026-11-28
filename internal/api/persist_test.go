@@ -109,9 +109,8 @@ func TestPersistentOverwriteAndDeleteFailuresLeaveTheOldValue(t *testing.T) {
 	}
 }
 
-// The key limit follows the log: with persistence a key over wal.MaxKeyBytes is a
-// client error (400), at the boundary it is accepted, and without persistence
-// nothing changes.
+// The key limit is the log's and applies in every mode: a key over
+// wal.MaxKeyBytes is a client error (400), and the boundary is accepted.
 func TestKeyLimitBoundaryAndErrorMapping(t *testing.T) {
 	l := &apiLog{}
 	h := New(store.NewWithLog(l)).Handler()
@@ -144,11 +143,29 @@ func TestKeyLimitBoundaryAndErrorMapping(t *testing.T) {
 	if rec := do(t, h, "PUT", "/v1/keys/ok", "v"); rec.Code != http.StatusNoContent {
 		t.Fatalf("a refused key must not break later writes: %d", rec.Code)
 	}
+}
 
-	// Existing non-persistent behaviour is unchanged.
-	plain := New(store.New()).Handler()
-	if rec := do(t, plain, "PUT", "/v1/keys/"+over, "v"); rec.Code != http.StatusNoContent {
-		t.Fatalf("over-long key without persistence: %d, want 204", rec.Code)
+// Without persistence the same limit applies (a deliberate compatibility change:
+// keys of 64 KiB to about 1 MiB used to be accepted in memory mode).
+func TestKeyLimitAppliesWithoutPersistenceToo(t *testing.T) {
+	h := New(store.New()).Handler()
+	exact := strings.Repeat("k", wal.MaxKeyBytes)
+	over := strings.Repeat("k", wal.MaxKeyBytes+1)
+	if rec := do(t, h, "PUT", "/v1/keys/"+exact, "v"); rec.Code != http.StatusNoContent {
+		t.Fatalf("exact-limit key in memory mode: %d, want 204", rec.Code)
+	}
+	if rec := do(t, h, "GET", "/v1/keys/"+exact, ""); rec.Code != http.StatusOK || rec.Body.String() != "v" {
+		t.Fatalf("exact-limit key must be readable: %d", rec.Code)
+	}
+	rec := do(t, h, "PUT", "/v1/keys/"+over, "v")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "key too long") {
+		t.Fatalf("over-long key in memory mode: %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if rec := do(t, h, "GET", "/v1/keys/"+over, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET of a refused key: %d, want 404", rec.Code)
+	}
+	if rec := do(t, h, "DELETE", "/v1/keys/"+over, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE of a refused key: %d, want 404", rec.Code)
 	}
 }
 
@@ -169,13 +186,17 @@ func TestValueLimitMatchesTheLogAndIsNotAServerError(t *testing.T) {
 	}
 }
 
-// The limit the API enforces is the store's, which is the log's.
-func TestMaxKeyBytesFollowsTheLog(t *testing.T) {
-	st := store.NewWithLog(&apiLog{})
-	if err := st.Set(strings.Repeat("k", wal.MaxKeyBytes+1), nil, 0); !errors.Is(err, store.ErrKeyTooLarge) {
-		t.Fatalf("setup: %v", err)
+// The limit the API enforces is the store's, which is the log's, in both modes.
+func TestMaxKeyBytesIsTheLogsLimit(t *testing.T) {
+	if store.MaxKeyBytes != wal.MaxKeyBytes {
+		t.Fatalf("store limit %d != log limit %d", store.MaxKeyBytes, wal.MaxKeyBytes)
 	}
-	if st.MaxKeyBytes() != wal.MaxKeyBytes || store.New().MaxKeyBytes() != 0 {
-		t.Fatalf("MaxKeyBytes = %d / %d", st.MaxKeyBytes(), store.New().MaxKeyBytes())
+	for name, st := range map[string]*store.Store{"persistent": store.NewWithLog(&apiLog{}), "memory": store.New()} {
+		if err := st.Set(strings.Repeat("k", wal.MaxKeyBytes+1), nil, 0); !errors.Is(err, store.ErrKeyTooLarge) {
+			t.Fatalf("%s: Set = %v, want ErrKeyTooLarge", name, err)
+		}
+		if err := st.Set(strings.Repeat("k", wal.MaxKeyBytes), nil, 0); err != nil {
+			t.Fatalf("%s: a key of exactly the limit: %v", name, err)
+		}
 	}
 }

@@ -135,8 +135,8 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if lim := st.MaxKeyBytes(); lim > 0 && len(key) > lim {
-		httpError(w, fmt.Sprintf("key too long (max %d bytes)", lim), http.StatusBadRequest)
+	if len(key) > store.MaxKeyBytes {
+		httpError(w, fmt.Sprintf("key too long (max %d bytes)", store.MaxKeyBytes), http.StatusBadRequest)
 		return
 	}
 	ttl, err := parseTTL(r.URL.Query().Get("ttl"))
