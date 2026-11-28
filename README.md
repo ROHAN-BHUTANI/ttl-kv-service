@@ -117,7 +117,7 @@ Without compaction the log grows with every write. Compaction rewrites it as one
 
 A crash at any point leaves either the old log or the new log at `wal.log`, and both replay to the same state; a leftover `.tmp` is discarded on start. Compaction runs when the log is at least `max(COMPACT_BYTES, 2 × its size right after the last compaction)`; the doubling term stops a store whose live data alone exceeds `COMPACT_BYTES` from compacting continuously. It needs disk space roughly equal to the live data while it runs.
 
-**Trade-off: writers are paused for the duration of a compaction** (readers are not). The pause grows with the amount of live data; measurements are in "Performance". A segmented design that avoids the pause is possible but is a much larger recovery surface and was not built. If a rename or reopen fails, the service falls back to the log at `wal.log` and keeps going; if no writer can be restored the log is marked failed (`/readyz` `503`).
+**Trade-off: writers are paused for the duration of a compaction** (readers are not). The pause grows with the amount of live data; measurements are in "Performance". A segmented design that avoids the pause is possible but is a much larger recovery surface and was not built. If a rename or reopen fails, the service falls back to the log at `wal.log` and keeps going; if no writer can be restored the log is marked failed (`/readyz` `503`). The full design, every crash point, the platform behaviour of rename and directory sync, and the review findings are in [docs/compaction.md](docs/compaction.md).
 
 ### Operations
 
