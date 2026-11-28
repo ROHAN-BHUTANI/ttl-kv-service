@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -412,5 +414,188 @@ func TestSIGTERMShutsDownCleanlyAndKeepsTheData(t *testing.T) {
 	s2.waitReady()
 	if code, body := s2.mustDo("GET", "/v1/keys/k", ""); code != http.StatusOK || body != "v" {
 		t.Fatalf("GET after restart: %d %q", code, body)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// compaction
+// ---------------------------------------------------------------------------
+
+// walSize is the size of the log in dir, 0 if it is not there.
+func walSize(dir string) int64 {
+	fi, err := os.Stat(filepath.Join(dir, "wal.log"))
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// The server compacts continuously (tiny threshold, fast checks) while a client
+// writes; it is killed at random moments, many times, on the same directory.
+// Each restart must recover every acknowledged write. The one request in flight
+// at the kill may or may not have been applied.
+func TestKillingTheServerDuringCompactionsLosesNoAcknowledgedWrite(t *testing.T) {
+	killDuringCompactions(t, 25, 60, 10, false, "COMPACT_BYTES=3000")
+}
+
+// Same, with ~800 KB of live data so that each compaction takes long enough for
+// a kill to land inside it far more often. The fsync policy is none only to make
+// the writes fast: a killed process loses nothing that reached the OS, and every
+// compaction still fsyncs its file.
+func TestKillingTheServerDuringLargeCompactionsLosesNoAcknowledgedWrite(t *testing.T) {
+	killDuringCompactions(t, 400, 2000, 14, true, "FSYNC_POLICY=none", "COMPACT_BYTES=1200000")
+}
+
+// killDuringCompactions runs the kill/restart rounds. With killOnTmp the process
+// is killed the moment its compaction file appears, which lands the kill inside a
+// compaction; otherwise the kill comes at a random time. It logs how many kills
+// left a half-made compaction file behind.
+func killDuringCompactions(t *testing.T, keys, valueLen, rounds int, killOnTmp bool, env ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	rng := rand.New(rand.NewSource(1))
+	acked := map[string]string{} // key -> last acknowledged (or recovered) value
+	inflight := map[string]string{}
+	compacted, midCompaction := 0, 0
+	for round := 0; round < rounds; round++ {
+		var leftover time.Time // modification time of a compaction file the kill left behind
+		if fi, err := os.Stat(filepath.Join(dir, "wal.log.tmp")); err == nil {
+			leftover = fi.ModTime()
+		}
+		s := startServer(t, dataEnv(dir, append(env, "COMPACT_CHECK_INTERVAL=5ms")...)...)
+		s.waitReady()
+		// The server may legitimately begin a new compaction at once, so look for the
+		// old file itself, not for any file of that name.
+		if fi, err := os.Stat(filepath.Join(dir, "wal.log.tmp")); err == nil && !leftover.IsZero() && fi.ModTime().Equal(leftover) {
+			t.Fatalf("round %d: the compaction file left by the kill survived recovery", round)
+		}
+		for i := 0; i < keys; i++ {
+			k := fmt.Sprintf("key-%02d", i)
+			code, body := s.mustDo("GET", "/v1/keys/"+k, "")
+			want, wasAcked := acked[k]
+			switch {
+			case code == http.StatusOK && wasAcked && body != want && body != inflight[k]:
+				t.Fatalf("round %d: %s = %q, want %q (or the in-flight %q)", round, k, body, want, inflight[k])
+			case code == http.StatusOK && !wasAcked && body != inflight[k]:
+				t.Fatalf("round %d: %s = %q appeared from nowhere", round, k, body)
+			case code == http.StatusNotFound && wasAcked:
+				t.Fatalf("round %d: acknowledged key %s was lost (last acknowledged value %q)", round, k, want)
+			}
+			if code == http.StatusOK {
+				acked[k] = body // whatever recovered is the new truth
+			}
+		}
+		inflight = map[string]string{}
+
+		var killed atomic.Bool
+		stopPoll := make(chan struct{})
+		if killOnTmp {
+			go func() {
+				for {
+					select {
+					case <-stopPoll:
+						return
+					default:
+					}
+					if _, err := os.Stat(filepath.Join(dir, "wal.log.tmp")); err == nil {
+						killed.Store(true)
+						s.cmd.Process.Kill()
+						return
+					}
+					time.Sleep(50 * time.Microsecond)
+				}
+			}()
+		}
+		deadline := time.Now().Add(time.Duration(300+rng.Intn(500)) * time.Millisecond)
+		if killOnTmp {
+			deadline = time.Now().Add(5 * time.Second)
+		}
+		for n := 0; time.Now().Before(deadline) && !killed.Load(); n++ {
+			k := fmt.Sprintf("key-%02d", rng.Intn(keys))
+			v := fmt.Sprintf("r%d-n%d-%s", round, n, strings.Repeat("x", valueLen/2+rng.Intn(valueLen/2+1)))
+			inflight[k] = v
+			code, _, err := s.do("PUT", "/v1/keys/"+k, v)
+			if err != nil || code != http.StatusNoContent {
+				if killed.Load() {
+					break // the request in flight at the kill: it may or may not have been applied
+				}
+				t.Fatalf("round %d: PUT %s: %d %v\n%s", round, k, code, err, s.out.String())
+			}
+			acked[k] = v
+			delete(inflight, k)
+		}
+		close(stopPoll)
+		if killed.Load() {
+			<-s.exited
+		} else {
+			// One more request races the kill: it may or may not be applied.
+			k := fmt.Sprintf("key-%02d", rng.Intn(keys))
+			v := fmt.Sprintf("r%d-inflight", round)
+			inflight[k] = v
+			go s.do("PUT", "/v1/keys/"+k, v)
+			time.Sleep(time.Duration(rng.Intn(3)) * time.Millisecond)
+			s.kill()
+		}
+		if _, err := os.Stat(filepath.Join(dir, "wal.log.tmp")); err == nil {
+			midCompaction++ // the kill left a half-made compaction behind
+		}
+		compacted += strings.Count(s.out.String(), "log compacted")
+	}
+	if compacted == 0 {
+		t.Fatal("no compaction ever ran, so the test proved nothing")
+	}
+	t.Logf("%d compactions across %d kill/restart rounds; %d kills left a half-made compaction file", compacted, rounds, midCompaction)
+	if killOnTmp && midCompaction < rounds/2 {
+		t.Fatalf("only %d of %d kills landed inside a compaction", midCompaction, rounds)
+	}
+}
+
+// With compaction on, the log stays bounded while the same keys are rewritten
+// over and over; without it the same workload grows the file without limit.
+func TestTheLogStaysBoundedUnderOverwrites(t *testing.T) {
+	dir := t.TempDir()
+	s := startServer(t, dataEnv(dir, "FSYNC_POLICY=none", "COMPACT_BYTES=20000", "COMPACT_CHECK_INTERVAL=5ms")...)
+	s.waitReady()
+	const writes = 6000
+	var maxSize int64
+	for i := 0; i < writes; i++ {
+		k := fmt.Sprintf("key-%d", i%10)
+		if code, _ := s.mustDo("PUT", "/v1/keys/"+k, fmt.Sprintf("value-%06d-padding-padding", i)); code != http.StatusNoContent {
+			t.Fatalf("PUT: %d", code)
+		}
+		if i%50 == 0 {
+			maxSize = max(maxSize, walSize(dir))
+		}
+	}
+	// 6000 writes of ~60 bytes would be ~360 KB if nothing were compacted.
+	const bound = 100_000
+	if maxSize > bound || walSize(dir) > bound {
+		t.Fatalf("the log reached %d bytes (now %d); compaction should keep it near 20000\n%s", maxSize, walSize(dir), s.out.String())
+	}
+	if !strings.Contains(s.out.String(), "log compacted") {
+		t.Fatalf("no compaction was logged\n%s", s.out.String())
+	}
+	s.kill()
+
+	s2 := startServer(t, dataEnv(dir, "FSYNC_POLICY=none")...)
+	s2.waitReady()
+	for i := 0; i < 10; i++ {
+		want := fmt.Sprintf("value-%06d-padding-padding", writes-10+i)
+		if code, body := s2.mustDo("GET", fmt.Sprintf("/v1/keys/key-%d", i), ""); code != http.StatusOK || body != want {
+			t.Fatalf("key-%d = %d %q, want %q", i, code, body, want)
+		}
+	}
+}
+
+func TestServerRejectsInvalidCompactionConfiguration(t *testing.T) {
+	for _, env := range [][]string{
+		{"DATA_DIR=" + t.TempDir(), "COMPACT_BYTES=lots"},
+		{"DATA_DIR=" + t.TempDir(), "COMPACT_BYTES=0", "COMPACT_CHECK_INTERVAL=1s"},
+		{"COMPACT_BYTES=100"}, // no DATA_DIR
+	} {
+		s := startServer(t, env...)
+		if code := s.neverReadyUntilExit(); code != 2 {
+			t.Fatalf("%v: exit code %d, want 2\n%s", env, code, s.out.String())
+		}
 	}
 }

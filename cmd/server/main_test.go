@@ -97,12 +97,60 @@ func TestConfigurationIsAcceptedByTheStore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := store.Open(*opts)
+		s, err := store.Open(opts.Options)
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestCompactionDefaults(t *testing.T) {
+	got, err := persistenceConfig(env(map[string]string{"DATA_DIR": "/d"}))
+	if err != nil || got.CompactBytes != 64<<20 || got.CompactEvery != 5*time.Second {
+		t.Fatalf("got %+v, %v; want 64MiB checked every 5s", got, err)
+	}
+}
+
+func TestCompactionSettings(t *testing.T) {
+	cases := []struct {
+		kv    map[string]string
+		bytes int64
+		every time.Duration
+	}{
+		{map[string]string{"COMPACT_BYTES": "1000"}, 1000, 5 * time.Second},
+		{map[string]string{"COMPACT_BYTES": " 1000 ", "COMPACT_CHECK_INTERVAL": "250ms"}, 1000, 250 * time.Millisecond},
+		{map[string]string{"COMPACT_CHECK_INTERVAL": "1m"}, 64 << 20, time.Minute},
+		{map[string]string{"COMPACT_BYTES": "0"}, 0, 5 * time.Second},
+	}
+	for _, tc := range cases {
+		kv := map[string]string{"DATA_DIR": "/d"}
+		for k, v := range tc.kv {
+			kv[k] = v
+		}
+		got, err := persistenceConfig(env(kv))
+		if err != nil || got.CompactBytes != tc.bytes || got.CompactEvery != tc.every {
+			t.Fatalf("%v: got %+v, %v; want %d bytes every %v", tc.kv, got, err, tc.bytes, tc.every)
+		}
+	}
+}
+
+func TestCompactionMisconfigurationIsRejected(t *testing.T) {
+	cases := map[string]map[string]string{
+		"bytes without a data dir":    {"COMPACT_BYTES": "1000"},
+		"interval without a data dir": {"COMPACT_CHECK_INTERVAL": "1s"},
+		"negative bytes":              {"DATA_DIR": "/d", "COMPACT_BYTES": "-1"},
+		"unparsable bytes":            {"DATA_DIR": "/d", "COMPACT_BYTES": "64MiB"},
+		"unparsable interval":         {"DATA_DIR": "/d", "COMPACT_CHECK_INTERVAL": "soon"},
+		"zero interval":               {"DATA_DIR": "/d", "COMPACT_CHECK_INTERVAL": "0s"},
+		"negative interval":           {"DATA_DIR": "/d", "COMPACT_CHECK_INTERVAL": "-1s"},
+		"interval while disabled":     {"DATA_DIR": "/d", "COMPACT_BYTES": "0", "COMPACT_CHECK_INTERVAL": "1s"},
+	}
+	for name, kv := range cases {
+		if got, err := persistenceConfig(env(kv)); err == nil || got != nil {
+			t.Fatalf("%s: got %+v, %v; want an error", name, got, err)
 		}
 	}
 }

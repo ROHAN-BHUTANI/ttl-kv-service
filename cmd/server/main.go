@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -27,28 +28,42 @@ const (
 
 func main() { os.Exit(run(os.Getenv)) }
 
+// defaultCompactBytes is the log size at which compaction starts (64 MiB).
+const defaultCompactBytes = 64 << 20
+
+// persistence is the parsed persistence configuration.
+type persistence struct {
+	store.Options
+	// CompactEvery is how often the background compactor checks whether to run.
+	CompactEvery time.Duration
+}
+
 // persistenceConfig reads the persistence settings. Persistence is off, and the
 // result is nil, unless DATA_DIR is set:
 //
-//	DATA_DIR        directory for the write-ahead log (enables persistence)
-//	FSYNC_POLICY    always (default) | interval | none
-//	FSYNC_INTERVAL  sync period for the interval policy, e.g. 100ms (default 100ms)
+//	DATA_DIR                directory for the write-ahead log (enables persistence)
+//	FSYNC_POLICY            always (default) | interval | none
+//	FSYNC_INTERVAL          sync period for the interval policy, e.g. 100ms (default 100ms)
+//	COMPACT_BYTES           log size that triggers compaction (default 64MiB); 0 disables
+//	COMPACT_CHECK_INTERVAL  how often to check the trigger, e.g. 5s (default 5s)
 //
 // Settings that would have no effect are rejected rather than ignored, so a
 // typo cannot silently run the service without the persistence that was intended.
-func persistenceConfig(getenv func(string) string) (*store.Options, error) {
+func persistenceConfig(getenv func(string) string) (*persistence, error) {
 	dir := strings.TrimSpace(getenv("DATA_DIR"))
 	policy := strings.ToLower(strings.TrimSpace(getenv("FSYNC_POLICY")))
 	interval := strings.TrimSpace(getenv("FSYNC_INTERVAL"))
+	compactBytes := strings.TrimSpace(getenv("COMPACT_BYTES"))
+	compactEvery := strings.TrimSpace(getenv("COMPACT_CHECK_INTERVAL"))
 
 	if dir == "" {
-		if policy != "" || interval != "" {
-			return nil, errors.New("FSYNC_POLICY or FSYNC_INTERVAL is set but DATA_DIR is not: refusing to start with persistence silently disabled")
+		if policy != "" || interval != "" || compactBytes != "" || compactEvery != "" {
+			return nil, errors.New("FSYNC_POLICY, FSYNC_INTERVAL, COMPACT_BYTES or COMPACT_CHECK_INTERVAL is set but DATA_DIR is not: refusing to start with persistence silently disabled")
 		}
 		return nil, nil
 	}
 
-	opts := &store.Options{Dir: dir}
+	opts := &persistence{Options: store.Options{Dir: dir, CompactBytes: defaultCompactBytes}, CompactEvery: 5 * time.Second}
 	switch policy {
 	case "", "always":
 		opts.Policy = wal.SyncAlways
@@ -69,6 +84,23 @@ func persistenceConfig(getenv func(string) string) (*store.Options, error) {
 			return nil, fmt.Errorf("FSYNC_INTERVAL must be a positive duration such as 100ms, got %q", interval)
 		}
 		opts.Interval = d
+	}
+	if compactBytes != "" {
+		n, err := strconv.ParseInt(compactBytes, 10, 64)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("COMPACT_BYTES must be a non-negative integer (0 disables compaction), got %q", compactBytes)
+		}
+		opts.CompactBytes = n
+	}
+	if compactEvery != "" {
+		if opts.CompactBytes == 0 {
+			return nil, errors.New("COMPACT_CHECK_INTERVAL has no effect while COMPACT_BYTES=0 disables compaction")
+		}
+		d, err := time.ParseDuration(compactEvery)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("COMPACT_CHECK_INTERVAL must be a positive duration such as 5s, got %q", compactEvery)
+		}
+		opts.CompactEvery = d
 	}
 	return opts, nil
 }
@@ -132,7 +164,7 @@ func run(getenv func(string) string) int {
 		go func() {
 			defer close(recoveryDone)
 			log.Info("recovering from the write-ahead log", "dir", pcfg.Dir, "fsync", pcfg.Policy.String())
-			st, err := store.Open(*pcfg)
+			st, err := store.Open(pcfg.Options)
 			if err != nil {
 				// Fail closed: never attach, so the service never reports ready.
 				log.Error("recovery failed; the service will not become ready", "err", err)
@@ -150,6 +182,18 @@ func run(getenv func(string) string) int {
 			opened <- st
 			srv.Attach(st)
 			go st.RunJanitor(ctx, 30*time.Second)
+			if pcfg.CompactBytes > 0 {
+				go st.RunCompactor(ctx, pcfg.CompactEvery, func(r store.CompactionResult, err error) {
+					switch {
+					case errors.Is(err, store.ErrStoreClosed):
+					case err != nil:
+						log.Error("log compaction failed", "err", err)
+					default:
+						log.Info("log compacted", "bytes_before", r.BytesBefore, "bytes_after", r.BytesAfter,
+							"keys", r.Records, "writers_blocked_ms", r.Duration.Milliseconds())
+					}
+				})
+			}
 		}()
 	}
 
