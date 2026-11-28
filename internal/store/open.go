@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -22,6 +23,10 @@ type Options struct {
 	Policy wal.SyncPolicy
 	// Interval is the background sync period for wal.SyncInterval.
 	Interval time.Duration
+	// CompactBytes is the log size at which CompactIfNeeded compacts (and only if
+	// the log has also doubled since the last compaction). Zero disables
+	// automatic compaction; Compact can still be called explicitly.
+	CompactBytes int64
 }
 
 // Recovery reports what Open found and did.
@@ -51,6 +56,11 @@ type deps struct {
 	now      func() time.Time
 	syncDir  func(dir string) error
 	openFile func(path string) (file, error)
+	remove   func(path string) error
+	rename   func(oldpath, newpath string) error
+	// step, if set, is called after each named step of a compaction; tests use it
+	// to capture the on-disk state at every point where a crash could happen.
+	step func(name string)
 }
 
 // walOptions maps Options onto the log writer's options; the default policy is
@@ -67,6 +77,8 @@ func realDeps() deps {
 	return deps{
 		now:     time.Now,
 		syncDir: wal.SyncDir,
+		remove:  os.Remove,
+		rename:  os.Rename,
 		openFile: func(path string) (file, error) {
 			return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 		},
@@ -122,6 +134,12 @@ func open(opts Options, d deps) (*Store, error) {
 		return nil, fmt.Errorf("store: cannot own data directory %s: %w", opts.Dir, err)
 	}
 	path := filepath.Join(opts.Dir, logFileName)
+	// A leftover compaction file is never part of the log: the rename that would
+	// have made it so did not happen. Discard it.
+	if err := d.remove(path + tmpSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		lock.Unlock()
+		return nil, fmt.Errorf("store: removing a stale compaction file: %w", err)
+	}
 	f, err := d.openFile(path)
 	if err != nil {
 		lock.Unlock()
@@ -135,11 +153,13 @@ func open(opts Options, d deps) (*Store, error) {
 		return nil, err
 	}
 	s.rec = rec
-	s.closeFn = func() error {
-		// Closing the writer performs the final sync (interval policy) and closes
-		// the file; only then is the directory released to other processes.
-		return errors.Join(w.Close(), lock.Unlock())
+	s.p = &persist{
+		dir: opts.Dir, path: path, wopts: wopts, d: d, lock: lock,
+		compactBytes: opts.CompactBytes,
 	}
+	s.p.cur.Store(w)
+	s.p.base.Store(estimateCompactedSize(s.data))
+	s.log = s.p
 	return s, nil
 }
 
@@ -203,11 +223,11 @@ func recoverLog(f file, path, dir string, wopts wal.Options, d deps) (*Store, Re
 	if pos != end {
 		return nil, rec, nil, fmt.Errorf("store: %s is %d bytes after recovery, expected %d", path, pos, end)
 	}
+	wopts.InitialSize = end
 	w, err := wal.NewWriter(f, wopts)
 	if err != nil {
 		return nil, rec, nil, fmt.Errorf("store: %w", err)
 	}
-	s.log = w
 	return s, rec, w, nil
 }
 
@@ -247,15 +267,22 @@ func (s *Store) LogFailure() error {
 // with New or NewWithLog.
 func (s *Store) Recovery() Recovery { return s.rec }
 
-// Close finishes persistence: it stops the background sync, performs the final
-// sync if the policy needs one, closes the log and releases the data directory.
-// It is safe to call more than once; every call returns the same result. For a
-// store without a log it does nothing.
+// Close finishes persistence: it waits for any in-flight mutation or
+// compaction, stops the background sync, performs the final sync if the policy
+// needs one, closes the log and releases the data directory. It is safe to call
+// more than once; every call returns the same result. For a store without a log
+// it does nothing.
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
-		if s.closeFn != nil {
-			s.closeErr = s.closeFn()
+		if s.p == nil {
+			return
 		}
+		s.wmu.Lock()
+		defer s.wmu.Unlock()
+		s.p.closed = true
+		// Closing the writer performs the final sync (interval policy) and closes
+		// the file; only then is the directory released to other processes.
+		s.closeErr = errors.Join(s.p.cur.Load().Close(), s.p.lock.Unlock())
 	})
 	return s.closeErr
 }

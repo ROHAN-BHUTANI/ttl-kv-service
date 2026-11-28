@@ -56,7 +56,7 @@ type Store struct {
 
 	// Set by Open.
 	rec       Recovery
-	closeFn   func() error
+	p         *persist // the on-disk log; nil unless created by Open
 	closeOnce sync.Once
 	closeErr  error
 }
