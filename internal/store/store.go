@@ -53,6 +53,12 @@ type Store struct {
 
 	log Log        // nil: persistence disabled
 	wmu sync.Mutex // serialises mutations when log != nil (log order == apply order)
+
+	// Set by Open.
+	rec       Recovery
+	closeFn   func() error
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // New returns an empty in-memory Store with no log.

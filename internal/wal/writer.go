@@ -52,6 +52,22 @@ type Options struct {
 	WriteHeader bool
 }
 
+// Validate reports whether the options are usable, so that a caller can reject
+// a bad configuration before it touches any file. The error wraps
+// ErrInvalidOptions.
+func (o Options) Validate() error {
+	switch o.Policy {
+	case SyncAlways, SyncNone:
+	case SyncInterval:
+		if o.Interval <= 0 {
+			return fmt.Errorf("%w: interval policy needs Interval > 0, got %v", ErrInvalidOptions, o.Interval)
+		}
+	default:
+		return fmt.Errorf("%w: unknown policy %v", ErrInvalidOptions, o.Policy)
+	}
+	return nil
+}
+
 // Errors returned by Writer. Use errors.Is to test for them.
 var (
 	// ErrInvalidOptions means NewWriter was given an unusable configuration.
@@ -127,14 +143,8 @@ func newWriter(f File, opts Options, newTicker func(time.Duration) (<-chan time.
 	if f == nil {
 		return nil, fmt.Errorf("%w: nil file", ErrInvalidOptions)
 	}
-	switch opts.Policy {
-	case SyncAlways, SyncNone:
-	case SyncInterval:
-		if opts.Interval <= 0 {
-			return nil, fmt.Errorf("%w: interval policy needs Interval > 0, got %v", ErrInvalidOptions, opts.Interval)
-		}
-	default:
-		return nil, fmt.Errorf("%w: unknown policy %v", ErrInvalidOptions, opts.Policy)
+	if err := opts.Validate(); err != nil {
+		return nil, err
 	}
 
 	w := &Writer{policy: opts.Policy, f: f}
