@@ -623,32 +623,48 @@ func TestIntervalCloseStopsTheBackgroundGoroutine(t *testing.T) {
 	}
 }
 
+// Close must not close the file while a background Sync is still running. The
+// test needs no timing: Close announces that it has begun shutting down by
+// closing w.stop, and from then on it can only finish after the goroutine,
+// which is blocked inside Sync, has exited. The shared event log then proves
+// the order in which things actually happened.
 func TestCloseWaitsForAnInFlightBackgroundSync(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	note := func(ev string) { mu.Lock(); order = append(order, ev); mu.Unlock() }
+
 	started := make(chan struct{})
 	release := make(chan struct{})
-	f := &fakeFile{syncFn: func() error { close(started); <-release; return nil }}
+	f := &fakeFile{
+		syncFn:  func() error { close(started); <-release; note("sync-returned"); return nil },
+		closeFn: func() error { note("file-closed"); return nil },
+	}
 	w, tk := newInterval(t, f, false)
 	w.Append(rec(1))
 	tk.c <- time.Time{}
-	await(t, started, "the background sync")
+	await(t, started, "the background sync to start")
 
 	closed := make(chan error, 1)
-	go func() { closed <- w.Close() }()
-	// Close cannot return while the sync is blocked: it joins the goroutine first.
-	for i := 0; i < 5; i++ {
-		select {
-		case err := <-closed:
-			t.Fatalf("Close returned (%v) before the in-flight sync finished", err)
-		default:
-			time.Sleep(time.Millisecond)
-		}
-	}
+	go func() {
+		err := w.Close()
+		note("close-returned")
+		closed <- err
+	}()
+	await(t, w.stop, "Close to begin shutting down")
+	note("releasing-sync")
 	close(release)
 	within(t, "Close after the sync was released", func() {
 		if err := <-closed; err != nil {
 			t.Errorf("Close = %v", err)
 		}
 	})
+
+	mu.Lock()
+	got := fmt.Sprint(order)
+	mu.Unlock()
+	if want := fmt.Sprint([]string{"releasing-sync", "sync-returned", "file-closed", "close-returned"}); got != want {
+		t.Fatalf("order of events = %s, want %s", got, want)
+	}
 	if s := f.snap(); s.closes != 1 || s.syncs != 1 {
 		t.Fatalf("syncs=%d closes=%d, want 1 and 1", s.syncs, s.closes)
 	}
