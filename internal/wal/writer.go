@@ -50,12 +50,18 @@ type Options struct {
 	// WriteHeader makes NewWriter write the file header first. Set it only
 	// when the file is new and empty.
 	WriteHeader bool
+	// InitialSize is the current length of the file, which must be positioned at
+	// its end; it seeds Size. Zero for a new empty file.
+	InitialSize int64
 }
 
 // Validate reports whether the options are usable, so that a caller can reject
 // a bad configuration before it touches any file. The error wraps
 // ErrInvalidOptions.
 func (o Options) Validate() error {
+	if o.InitialSize < 0 {
+		return fmt.Errorf("%w: negative InitialSize %d", ErrInvalidOptions, o.InitialSize)
+	}
 	switch o.Policy {
 	case SyncAlways, SyncNone:
 	case SyncInterval:
@@ -118,6 +124,7 @@ type Writer struct {
 	dirty  bool   // SyncInterval: data written since the last Sync started
 	closed bool
 	failed error // sticky; wraps ErrFailed
+	size   int64 // bytes in the file: InitialSize plus everything written
 
 	// SyncInterval background goroutine; nil channels for other policies.
 	stop chan struct{}
@@ -147,7 +154,7 @@ func newWriter(f File, opts Options, newTicker func(time.Duration) (<-chan time.
 		return nil, err
 	}
 
-	w := &Writer{policy: opts.Policy, f: f}
+	w := &Writer{policy: opts.Policy, f: f, size: opts.InitialSize}
 	if opts.WriteHeader {
 		w.mu.Lock()
 		err := w.appendLocked(AppendHeader(nil))
@@ -187,6 +194,7 @@ func (w *Writer) Append(rec Record) error {
 // appendLocked writes p and then applies the sync policy. w.mu must be held.
 func (w *Writer) appendLocked(p []byte) error {
 	n, err := w.f.Write(p)
+	w.size += int64(n)
 	if err == nil && n < len(p) {
 		err = io.ErrShortWrite
 	}
@@ -245,6 +253,14 @@ func (w *Writer) backgroundSync() {
 		w.failLocked(fmt.Errorf("sync: %w", err))
 		w.mu.Unlock()
 	}
+}
+
+// Size returns the length of the log file as this Writer knows it: the initial
+// size plus every byte it has written, including a partial write that failed.
+func (w *Writer) Size() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.size
 }
 
 // Err returns the error that permanently failed the Writer (it wraps ErrFailed),

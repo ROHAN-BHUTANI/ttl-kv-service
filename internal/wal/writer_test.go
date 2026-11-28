@@ -217,6 +217,7 @@ func TestNewWriterRejectsInvalidOptions(t *testing.T) {
 		{"unknown policy", &fakeFile{}, Options{Policy: SyncPolicy(99)}},
 		{"interval without interval", &fakeFile{}, Options{Policy: SyncInterval}},
 		{"negative interval", &fakeFile{}, Options{Policy: SyncInterval, Interval: -time.Second}},
+		{"negative initial size", &fakeFile{}, Options{Policy: SyncAlways, InitialSize: -1}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -973,5 +974,65 @@ func TestErrIsNilAfterACleanClose(t *testing.T) {
 	}
 	if err := w.Err(); err != nil {
 		t.Fatalf("Err after a clean Close = %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Size
+// ---------------------------------------------------------------------------
+
+func TestSizeEqualsTheBytesInTheFile(t *testing.T) {
+	f := &fakeFile{}
+	w, err := NewWriter(f, Options{Policy: SyncNone, WriteHeader: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Size() != int64(HeaderSize) {
+		t.Fatalf("after the header Size = %d, want %d", w.Size(), HeaderSize)
+	}
+	for i := 0; i < 5; i++ {
+		if err := w.Append(Record{Op: OpSet, Key: fmt.Sprint("k", i), Value: bytes.Repeat([]byte("v"), i*100)}); err != nil {
+			t.Fatal(err)
+		}
+		if w.Size() != int64(f.data.Len()) {
+			t.Fatalf("Size = %d, file holds %d", w.Size(), f.data.Len())
+		}
+	}
+	if err := w.Append(Record{Op: OpDelete, Key: "k1"}); err != nil || w.Size() != int64(f.data.Len()) {
+		t.Fatalf("after a delete: %v, Size %d, file %d", err, w.Size(), f.data.Len())
+	}
+}
+
+func TestSizeStartsFromInitialSizeAndIgnoresRejectedRecords(t *testing.T) {
+	f := &fakeFile{}
+	w, err := NewWriter(f, Options{Policy: SyncAlways, InitialSize: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Size() != 1000 {
+		t.Fatalf("Size = %d, want 1000", w.Size())
+	}
+	if err := w.Append(Record{Op: OpSet, Key: string(make([]byte, MaxKeyBytes+1))}); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("want ErrInvalidRecord, got %v", err)
+	}
+	if w.Size() != 1000 {
+		t.Fatalf("a rejected record changed Size to %d", w.Size())
+	}
+	if err := w.Append(Record{Op: OpSet, Key: "k", Value: []byte("v")}); err != nil || w.Size() != 1000+int64(f.data.Len()) {
+		t.Fatalf("err %v, Size %d, wrote %d", err, w.Size(), f.data.Len())
+	}
+}
+
+func TestSizeCountsAPartialWrite(t *testing.T) {
+	f := &fakeFile{writeFn: func(p []byte) (int, error) { return 3, errBoom }}
+	w, err := NewWriter(f, Options{Policy: SyncNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Append(Record{Op: OpSet, Key: "k", Value: []byte("v")}); err == nil {
+		t.Fatal("expected a failure")
+	}
+	if w.Size() != 3 {
+		t.Fatalf("Size = %d, want the 3 bytes that reached the file", w.Size())
 	}
 }
