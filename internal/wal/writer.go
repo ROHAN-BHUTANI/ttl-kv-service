@@ -247,6 +247,16 @@ func (w *Writer) backgroundSync() {
 	}
 }
 
+// Err returns the error that permanently failed the Writer (it wraps ErrFailed),
+// or nil if the Writer has not failed. It reports a failed background Sync as
+// soon as it happens, without waiting for the next Append. It is unaffected by
+// Close.
+func (w *Writer) Err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed
+}
+
 // Close stops the background goroutine (SyncInterval), performs a final Sync if
 // the policy is SyncInterval and records are pending, and closes the file. It is
 // safe to call repeatedly and from several goroutines: the work is done once and

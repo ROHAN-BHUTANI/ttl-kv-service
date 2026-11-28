@@ -911,3 +911,67 @@ func TestAppendsRacingWithCloseNeverWriteAfterClose(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Err
+// ---------------------------------------------------------------------------
+
+func TestErrIsNilUntilTheWriterFailsAndThenStaysSet(t *testing.T) {
+	f := &fakeFile{}
+	w := newAlways(t, f, false)
+	if err := w.Err(); err != nil {
+		t.Fatalf("Err of a healthy writer = %v", err)
+	}
+	if err := w.Append(rec(1)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.writeFn = func([]byte) (int, error) { return 0, errBoom }
+	f.mu.Unlock()
+	if err := w.Append(rec(2)); err == nil {
+		t.Fatal("expected the append to fail")
+	}
+	first := w.Err()
+	if !errors.Is(first, ErrFailed) || !errors.Is(first, errBoom) {
+		t.Fatalf("Err = %v, want ErrFailed wrapping the write error", first)
+	}
+	w.Append(rec(3))
+	if w.Err() != first {
+		t.Fatal("the recorded failure must not change once set")
+	}
+	if cerr := w.Close(); !errors.Is(cerr, ErrFailed) {
+		t.Fatalf("Close = %v", cerr)
+	}
+	if w.Err() != first {
+		t.Fatal("Close must not clear the recorded failure")
+	}
+}
+
+// A failed background sync is visible through Err immediately, even if the
+// caller never appends again.
+func TestErrReportsABackgroundSyncFailureWithoutAnotherAppend(t *testing.T) {
+	f := &fakeFile{syncFn: func() error { return errBoom }}
+	w, tk := newInterval(t, f, false)
+	if err := w.Append(rec(1)); err != nil {
+		t.Fatal(err)
+	}
+	if w.Err() != nil {
+		t.Fatal("nothing has failed yet")
+	}
+	tk.tick() // the background sync fails
+	if err := w.Err(); !errors.Is(err, ErrFailed) || !errors.Is(err, errBoom) {
+		t.Fatalf("Err = %v, want the background sync failure", err)
+	}
+	w.Close()
+}
+
+func TestErrIsNilAfterACleanClose(t *testing.T) {
+	w := newAlways(t, &fakeFile{}, false)
+	w.Append(rec(1))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Err(); err != nil {
+		t.Fatalf("Err after a clean Close = %v", err)
+	}
+}

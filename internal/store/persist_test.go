@@ -546,3 +546,47 @@ func TestUnencodableRecordIsRefusedAndStoreStaysUsable(t *testing.T) {
 		t.Fatalf("log should contain only the valid record, got %+v", got)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// LogFailure
+// ---------------------------------------------------------------------------
+
+func TestLogFailureIsNilWithoutALogAndWithAnyLogThatDoesNotReportFailures(t *testing.T) {
+	if err := New().LogFailure(); err != nil {
+		t.Fatalf("in-memory store: %v", err)
+	}
+	l := &recLog{}
+	s := NewWithLog(l)
+	l.setFail(errLogDown) // Append fails, but recLog has no Err method to report it
+	s.Set("k", []byte("v"), 0)
+	if err := s.LogFailure(); err != nil {
+		t.Fatalf("a log without Err must not report a failure: %v", err)
+	}
+}
+
+func TestLogFailureReportsAPermanentWriterFailure(t *testing.T) {
+	s, f, w := newRealStore(t)
+	defer w.Close()
+	if err := s.LogFailure(); err != nil {
+		t.Fatalf("healthy store: %v", err)
+	}
+	mustSet(t, s, "k", "v1", 0)
+
+	f.mu.Lock()
+	f.failWrite = true
+	f.mu.Unlock()
+	if err := s.Set("k", []byte("v2"), 0); err == nil {
+		t.Fatal("expected the write to fail")
+	}
+	if err := s.LogFailure(); !errors.Is(err, wal.ErrFailed) {
+		t.Fatalf("LogFailure = %v, want wal.ErrFailed", err)
+	}
+
+	f.mu.Lock()
+	f.failWrite = false // the disk recovers...
+	f.mu.Unlock()
+	if err := s.LogFailure(); !errors.Is(err, wal.ErrFailed) {
+		t.Fatal("...but the failure is permanent")
+	}
+	mustGet(t, s, "k", "v1") // reads keep working
+}

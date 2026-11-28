@@ -232,6 +232,17 @@ func (s *Store) applyReplayed(r wal.Record, now time.Time) {
 	}
 }
 
+// LogFailure returns the error that permanently disabled writes to the log (a
+// write or sync failure), or nil if the store has no log or the log is healthy.
+// Once it is non-nil it stays non-nil: every later Set or Delete fails, while
+// reads keep working from memory. A service should stop reporting itself ready.
+func (s *Store) LogFailure() error {
+	if r, ok := s.log.(interface{ Err() error }); ok {
+		return r.Err()
+	}
+	return nil
+}
+
 // Recovery reports what Open found. It is the zero value for a store created
 // with New or NewWithLog.
 func (s *Store) Recovery() Recovery { return s.rec }

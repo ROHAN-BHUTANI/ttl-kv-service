@@ -25,14 +25,30 @@ var (
 
 // Server wires HTTP routes to a Store.
 type Server struct {
-	store *store.Store
+	store atomic.Pointer[store.Store] // nil until Attach
 	ready atomic.Bool
 }
 
+// New returns a Server that is ready immediately, backed by s.
 func New(s *store.Store) *Server {
-	srv := &Server{store: s}
-	srv.ready.Store(true)
+	srv := &Server{}
+	srv.Attach(s)
 	return srv
+}
+
+// NewStarting returns a Server that is not ready and has no store yet: the
+// liveness endpoint answers, /readyz answers 503 and the key endpoints answer
+// 503, until Attach is called. Use it while a persistent store is being
+// recovered. If recovery fails, the caller never attaches a store, so the
+// Server never reports ready.
+func NewStarting() *Server { return &Server{} }
+
+// Attach gives the Server its store and marks it ready. It is the point at which
+// the service starts accepting traffic, so call it only after recovery and any
+// other required setup have completed.
+func (s *Server) Attach(st *store.Store) {
+	s.store.Store(st)
+	s.ready.Store(true)
 }
 
 // SetReady flips the readiness signal (used during graceful shutdown so the
@@ -49,7 +65,10 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK) // liveness: process is up
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if s.ready.Load() { // readiness: willing to take traffic
+		// Ready means: not draining, a store is attached (recovery has finished),
+		// and the log, if there is one, has not permanently failed (which would
+		// make every write fail; reads still work).
+		if st := s.store.Load(); s.ready.Load() && st != nil && st.LogFailure() == nil {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -100,7 +119,21 @@ func parseTTL(q string) (time.Duration, error) {
 	return time.Duration(secs) * time.Second, nil
 }
 
+// kv returns the attached store, or answers 503 and returns nil while the
+// service is still starting.
+func (s *Server) kv(w http.ResponseWriter) *store.Store {
+	st := s.store.Load()
+	if st == nil {
+		httpError(w, "service is starting", http.StatusServiceUnavailable)
+	}
+	return st
+}
+
 func (s *Server) put(w http.ResponseWriter, r *http.Request) {
+	st := s.kv(w)
+	if st == nil {
+		return
+	}
 	key := r.PathValue("key")
 	ttl, err := parseTTL(r.URL.Query().Get("ttl"))
 	if err != nil {
@@ -117,7 +150,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "could not read request body", http.StatusBadRequest)
 		return
 	}
-	if err := s.store.Set(key, body, ttl); err != nil {
+	if err := st.Set(key, body, ttl); err != nil {
 		httpError(w, "storage failure: the write was not applied", http.StatusInternalServerError)
 		return
 	}
@@ -125,7 +158,11 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.store.Get(r.PathValue("key"))
+	st := s.kv(w)
+	if st == nil {
+		return
+	}
+	v, ok := st.Get(r.PathValue("key"))
 	if !ok {
 		httpError(w, "key not found", http.StatusNotFound)
 		return
@@ -135,7 +172,11 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) del(w http.ResponseWriter, r *http.Request) {
-	existed, err := s.store.Delete(r.PathValue("key"))
+	st := s.kv(w)
+	if st == nil {
+		return
+	}
+	existed, err := st.Delete(r.PathValue("key"))
 	if err != nil {
 		httpError(w, "storage failure: the delete was not applied", http.StatusInternalServerError)
 		return
