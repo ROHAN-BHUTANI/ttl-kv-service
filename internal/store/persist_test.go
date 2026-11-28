@@ -526,15 +526,15 @@ func TestRealWriterFailureStopsMutationsButNotReads(t *testing.T) {
 	f.mu.Unlock()
 }
 
-// An over-long key cannot be encoded. The mutation is refused, nothing changes,
-// and the writer is not failed (nothing was written), so later writes work.
+// An over-long key cannot be encoded. The mutation is refused before anything is
+// written, nothing changes, and the writer is not failed, so later writes work.
 func TestUnencodableRecordIsRefusedAndStoreStaysUsable(t *testing.T) {
 	s, f, w := newRealStore(t)
 	defer w.Close()
 	longKey := strings.Repeat("k", wal.MaxKeyBytes+1)
 
-	if err := s.Set(longKey, []byte("v"), 0); !errors.Is(err, wal.ErrInvalidRecord) {
-		t.Fatalf("Set with an over-long key = %v, want wal.ErrInvalidRecord", err)
+	if err := s.Set(longKey, []byte("v"), 0); !errors.Is(err, ErrKeyTooLarge) {
+		t.Fatalf("Set with an over-long key = %v, want ErrKeyTooLarge", err)
 	}
 	mustMiss(t, s, longKey)
 	if s.Len() != 0 {

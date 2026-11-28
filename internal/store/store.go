@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -20,6 +21,10 @@ type entry struct {
 func (e entry) expired(now time.Time) bool {
 	return !e.expiresAt.IsZero() && !now.Before(e.expiresAt)
 }
+
+// ErrKeyTooLarge is returned by Set when the store has a log and the key is longer
+// than the log can record (see MaxKeyBytes). Nothing is changed or written.
+var ErrKeyTooLarge = errors.New("store: key too large for the log")
 
 // Log receives a record of every mutation before the mutation is applied.
 // *wal.Writer satisfies it.
@@ -75,6 +80,16 @@ func NewWithLog(l Log) *Store {
 	return s
 }
 
+// MaxKeyBytes is the longest key Set accepts, or 0 if there is no limit. A store
+// without a log has none; a store with a log is limited to what the log format
+// can hold (wal.MaxKeyBytes), so callers can validate against the real limit.
+func (s *Store) MaxKeyBytes() int {
+	if s.log == nil {
+		return 0
+	}
+	return wal.MaxKeyBytes
+}
+
 // MaxTTL is the longest time-to-live the store will honour (10 years). A
 // larger ttl passed to Set is clamped to MaxTTL, so a huge value can neither
 // overflow time arithmetic nor be mistaken for "never expires".
@@ -83,9 +98,13 @@ const MaxTTL = 10 * 365 * 24 * time.Hour
 // Set stores value under key. A ttl <= 0 means the key never expires. A ttl
 // above MaxTTL is clamped to MaxTTL.
 //
-// It returns an error only when the store has a log and the log refused the
-// record; in that case nothing was changed. A store without a log never fails.
+// It returns an error only when the store has a log and either the key exceeds
+// MaxKeyBytes (ErrKeyTooLarge) or the log refused the record; in both cases
+// nothing was changed. A store without a log never fails.
 func (s *Store) Set(key string, value []byte, ttl time.Duration) error {
+	if lim := s.MaxKeyBytes(); lim > 0 && len(key) > lim {
+		return fmt.Errorf("%w: %d bytes, maximum %d", ErrKeyTooLarge, len(key), lim)
+	}
 	e := entry{value: append([]byte(nil), value...)}
 	if ttl > 0 {
 		if ttl > MaxTTL {
