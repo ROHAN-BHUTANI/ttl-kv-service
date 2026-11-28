@@ -98,3 +98,84 @@ func FuzzReadHeader(f *testing.F) {
 		}
 	})
 }
+
+// FuzzReplay feeds arbitrary bytes to Replay. Properties:
+//  1. it never panics, and fails only with a *CorruptionError;
+//  2. if it succeeds, the accepted prefix is exactly the canonical encoding of
+//     the records it delivered, and nothing but a declared torn tail follows it;
+//  3. replaying that prefix again (what a restart after truncation does) gives
+//     the same records, no torn tail, and the same end.
+func FuzzReplay(f *testing.F) {
+	recs := []Record{
+		{Op: OpSet, Key: "a", Value: []byte("1")},
+		{Op: OpSet, Key: "b", ExpiresAt: 5, Value: []byte("22")},
+		{Op: OpDelete, Key: "a"},
+	}
+	log := AppendHeader(nil)
+	for _, r := range recs {
+		var err error
+		if log, err = Append(log, r); err != nil {
+			f.Fatal(err)
+		}
+	}
+	f.Add(log)
+	f.Add(log[:len(log)-3])
+	f.Add(append(append([]byte(nil), log...), make([]byte, 20)...))
+	f.Add(append(append([]byte(nil), log...), 0, 0, 0, 1))
+	f.Add(AppendHeader(nil))
+	f.Add(AppendHeader(nil)[:5])
+	f.Add([]byte{})
+	f.Add(append(append([]byte(nil), log...), partialFrame(22, []byte{1, 0, 0, 0, 0})...))
+	flipped := append([]byte(nil), log...)
+	flipped[len(flipped)-2] ^= 0x10
+	f.Add(flipped)
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var got []Record
+		res, err := Replay(bytes.NewReader(data), func(r Record) error { got = append(got, r); return nil })
+		if err != nil {
+			var ce *CorruptionError
+			if !errors.As(err, &ce) || ce.Offset < 0 || ce.Offset > int64(len(data)) {
+				t.Fatalf("unexpected error %v", err)
+			}
+			return
+		}
+		if res.NeedsHeader {
+			if len(got) != 0 || len(data) >= HeaderSize || !bytes.HasPrefix(AppendHeader(nil), data) {
+				t.Fatalf("NeedsHeader for %x", data)
+			}
+			return
+		}
+		if res.ValidEnd < int64(HeaderSize) || res.ValidEnd > int64(len(data)) || res.Records != len(got) {
+			t.Fatalf("bad summary %+v for %d bytes", res, len(data))
+		}
+		canonical := AppendHeader(nil)
+		for _, r := range got {
+			var aerr error
+			if canonical, aerr = Append(canonical, r); aerr != nil {
+				t.Fatalf("delivered record %+v cannot be re-encoded: %v", r, aerr)
+			}
+		}
+		if !bytes.Equal(canonical, data[:res.ValidEnd]) {
+			t.Fatalf("accepted prefix is not the canonical encoding of the delivered records")
+		}
+		if res.Torn == nil {
+			if res.ValidEnd != int64(len(data)) {
+				t.Fatalf("no torn tail reported but %d bytes were not accepted", int64(len(data))-res.ValidEnd)
+			}
+		} else if res.Torn.Offset != res.ValidEnd || res.Torn.Bytes != int64(len(data))-res.ValidEnd || res.Torn.Bytes <= 0 {
+			t.Fatalf("inconsistent torn tail %+v for %+v", res.Torn, res)
+		}
+
+		var again []Record
+		res2, err := Replay(bytes.NewReader(data[:res.ValidEnd]), func(r Record) error { again = append(again, r); return nil })
+		if err != nil || res2.Torn != nil || res2.ValidEnd != res.ValidEnd || len(again) != len(got) {
+			t.Fatalf("replaying the accepted prefix differs: %+v, %v", res2, err)
+		}
+		for i := range got {
+			if !sameRecord(got[i], again[i]) {
+				t.Fatalf("record %d differs on the second replay", i)
+			}
+		}
+	})
+}
