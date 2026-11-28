@@ -30,10 +30,19 @@ func New() *Store {
 	return &Store{data: make(map[string]entry), now: time.Now}
 }
 
-// Set stores value under key. A ttl <= 0 means the key never expires.
+// MaxTTL is the longest time-to-live the store will honour (10 years). A
+// larger ttl passed to Set is clamped to MaxTTL, so a huge value can neither
+// overflow time arithmetic nor be mistaken for "never expires".
+const MaxTTL = 10 * 365 * 24 * time.Hour
+
+// Set stores value under key. A ttl <= 0 means the key never expires. A ttl
+// above MaxTTL is clamped to MaxTTL.
 func (s *Store) Set(key string, value []byte, ttl time.Duration) {
 	e := entry{value: append([]byte(nil), value...)}
 	if ttl > 0 {
+		if ttl > MaxTTL {
+			ttl = MaxTTL
+		}
 		e.expiresAt = s.now().Add(ttl)
 	}
 	s.mu.Lock()
@@ -49,11 +58,26 @@ func (s *Store) Get(key string) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	if e.expired(s.now()) {
-		s.Delete(key)
+	now := s.now()
+	if e.expired(now) {
+		// Remove the stale entry, but only if it is still expired. Another
+		// goroutine may have written a fresh value for this key since we
+		// released the read lock; deleting unconditionally would destroy it.
+		s.deleteIfExpired(key, now)
 		return nil, false
 	}
 	return append([]byte(nil), e.value...), true
+}
+
+// deleteIfExpired removes key only if its current entry is expired at now.
+// The check and the delete happen under a single write lock, so a concurrent
+// Set cannot be lost.
+func (s *Store) deleteIfExpired(key string, now time.Time) {
+	s.mu.Lock()
+	if cur, ok := s.data[key]; ok && cur.expired(now) {
+		delete(s.data, key)
+	}
+	s.mu.Unlock()
 }
 
 // Delete removes key and reports whether it was present.
