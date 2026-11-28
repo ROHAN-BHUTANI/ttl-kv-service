@@ -26,7 +26,7 @@ flowchart LR
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| PUT | `/v1/keys/{key}?ttl=SECONDS` | Store the request body. `ttl` optional; 0 or absent means no expiry. 204 on success. |
+| PUT | `/v1/keys/{key}?ttl=SECONDS` | Store the request body. `ttl` optional; 0 or absent means no expiry; maximum 315360000 seconds (10 years). 204 on success; 400 for a non-integer, negative or too-large `ttl` or an unreadable body; 413 if the value exceeds 1 MiB. |
 | GET | `/v1/keys/{key}` | 200 with the value, or 404 if missing or expired. |
 | DELETE | `/v1/keys/{key}` | 204, or 404 if missing. |
 | GET | `/healthz`, `/readyz`, `/metrics` | Liveness, readiness, counters. |
