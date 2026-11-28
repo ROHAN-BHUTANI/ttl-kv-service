@@ -873,3 +873,60 @@ func TestRunCompactorWithARealTickerStopsOnCancel(t *testing.T) {
 	cancel()
 	within(t, "RunCompactor after cancel", func() { <-done })
 }
+
+// If the file found at the log path after the replace is not the log that was
+// written (here: swapped by a misbehaving rename), the store must not carry on
+// appending to it.
+func TestACompactedLogThatIsNotWhatWasWrittenFailsTheLog(t *testing.T) {
+	for name, content := range map[string][]byte{
+		"shorter than the header": []byte("abc"),
+		"a different size":        wal.AppendHeader(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			d := realDeps()
+			d.rename = func(tmp, path string) error {
+				if err := os.Remove(tmp); err != nil {
+					return err
+				}
+				return os.WriteFile(path, content, 0o644)
+			}
+			s, err := open(fastOpts(dir), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			churn(t, s, 10, 2)
+			if _, err := s.Compact(); err == nil {
+				t.Fatal("Compact accepted a log that is not the one it wrote")
+			}
+			if s.LogFailure() == nil {
+				t.Fatal("the log should be permanently failed")
+			}
+			if err := s.Set("x", []byte("y"), 0); err == nil {
+				t.Fatal("a write was appended to an unverified log")
+			}
+			s.Close()
+		})
+	}
+}
+
+// After a failed rename the store reopens whatever is at the log path; a file
+// too short to be a log must not be appended to.
+func TestRepairAfterAFailedReplaceRefusesATruncatedLog(t *testing.T) {
+	dir := t.TempDir()
+	d := realDeps()
+	d.rename = func(tmp, path string) error {
+		os.Remove(tmp)
+		os.WriteFile(path, []byte("abc"), 0o644)
+		return errFault
+	}
+	s, err := open(fastOpts(dir), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	churn(t, s, 5, 2)
+	if _, err := s.Compact(); err == nil || s.LogFailure() == nil {
+		t.Fatalf("Compact err = %v, LogFailure = %v; want both set", err, s.LogFailure())
+	}
+	s.Close()
+}
