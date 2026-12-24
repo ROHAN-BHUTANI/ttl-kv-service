@@ -1,0 +1,12 @@
+{"label":"standalone put c=1","op":"put","concurrency":1,"seconds":10.0001509,"ok":21952,"errors":0,"ops_per_sec":2195.1668749318574,"p50_ms":0.549,"p99_ms":2.103,"max_ms":73.985}
+{"label":"standalone put c=16","op":"put","concurrency":16,"seconds":10.0005837,"ok":162243,"errors":0,"ops_per_sec":16223.353042882887,"p50_ms":0.647,"p99_ms":5.968,"max_ms":230.215}
+{"label":"standalone get c=16","op":"get","concurrency":16,"seconds":10.000418,"ok":202805,"errors":0,"ops_per_sec":20279.65231053342,"p50_ms":0.623,"p99_ms":3.456,"max_ms":25.228}
+{"label":"standalone get c=16 -stale","op":"get","concurrency":16,"seconds":10.0004216,"ok":199692,"errors":0,"ops_per_sec":19968.35813402107,"p50_ms":0.616,"p99_ms":3.473,"max_ms":67.704}
+{"label":"raft-1node put c=1","op":"put","concurrency":1,"seconds":10.0003026,"ok":3975,"errors":0,"ops_per_sec":397.4879720139669,"p50_ms":1.968,"p99_ms":18.175,"max_ms":83.404}
+{"label":"raft-1node put c=16","op":"put","concurrency":16,"seconds":10.0004516,"ok":24052,"errors":0,"ops_per_sec":2405.091386073005,"p50_ms":4.923,"p99_ms":29.682,"max_ms":182.694}
+{"label":"raft-1node get c=16","op":"get","concurrency":16,"seconds":10.000007,"ok":222952,"errors":0,"ops_per_sec":22295.184393370924,"p50_ms":0.589,"p99_ms":2.662,"max_ms":17.272}
+{"label":"raft-1node get c=16 -stale","op":"get","concurrency":16,"seconds":10.0000369,"ok":197089,"errors":0,"ops_per_sec":19708.82727442736,"p50_ms":0.606,"p99_ms":3.554,"max_ms":20.413}
+{"label":"raft-3node put c=1","op":"put","concurrency":1,"seconds":10.0005043,"ok":1320,"errors":0,"ops_per_sec":131.9933435756835,"p50_ms":4.339,"p99_ms":33.147,"max_ms":62.221}
+{"label":"raft-3node put c=16","op":"put","concurrency":16,"seconds":10.0004484,"ok":11681,"errors":0,"ops_per_sec":1168.0476247445065,"p50_ms":10.574,"p99_ms":46.018,"max_ms":129.383}
+{"label":"raft-3node get c=16","op":"get","concurrency":16,"seconds":10.0000206,"ok":168697,"errors":0,"ops_per_sec":16869.66524848959,"p50_ms":0.681,"p99_ms":3.692,"max_ms":35.55}
+{"label":"raft-3node get c=16 -stale","op":"get","concurrency":16,"seconds":10.0004253,"ok":211208,"errors":0,"ops_per_sec":21119.901770577697,"p50_ms":0.612,"p99_ms":3.092,"max_ms":44.315}

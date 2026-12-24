@@ -1,0 +1,12 @@
+goos: windows
+goarch: amd64
+pkg: github.com/ROHAN-BHUTANI/ttl-kv-service/internal/cluster
+cpu: 12th Gen Intel(R) Core(TM) i5-1235U
+BenchmarkReplicatedPut/nodes=1-12         	   77203	     82019 ns/op	         7.635 p50-ms	        15.79 p99-ms
+BenchmarkReplicatedPut/nodes=1-12         	   72734	     72199 ns/op	         6.599 p50-ms	        14.58 p99-ms
+BenchmarkReplicatedPut/nodes=1-12         	   98455	     64688 ns/op	         5.859 p50-ms	        12.82 p99-ms
+BenchmarkReplicatedPut/nodes=3-12         	   61232	    114520 ns/op	        10.22 p50-ms	        22.79 p99-ms
+BenchmarkReplicatedPut/nodes=3-12         	   69322	     85978 ns/op	         7.861 p50-ms	        15.63 p99-ms
+BenchmarkReplicatedPut/nodes=3-12         	   67531	     88839 ns/op	         8.014 p50-ms	        16.31 p99-ms
+PASS
+ok  	github.com/ROHAN-BHUTANI/ttl-kv-service/internal/cluster	60.278s

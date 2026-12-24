@@ -124,3 +124,46 @@ func (s *Store) RunJanitor(ctx context.Context, interval time.Duration) {
 		}
 	}
 }
+
+// SetUntil stores value under key with an absolute expiry time; the zero time
+// means "never expires". A replicated state machine needs this form: the
+// leader fixes the deadline once, so every replica applies the same log entry
+// to the same result instead of each adding the ttl to its own clock.
+func (s *Store) SetUntil(key string, value []byte, expiresAt time.Time) {
+	e := entry{value: append([]byte(nil), value...), expiresAt: expiresAt}
+	s.mu.Lock()
+	s.data[key] = e
+	s.mu.Unlock()
+}
+
+// Item is one live key with its absolute expiry, used for snapshots.
+type Item struct {
+	Key       string    `json:"k"`
+	Value     []byte    `json:"v"`
+	ExpiresAt time.Time `json:"e"`
+}
+
+// Items returns a copy of every unexpired entry.
+func (s *Store) Items() []Item {
+	now := s.now()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Item, 0, len(s.data))
+	for k, e := range s.data {
+		if !e.expired(now) {
+			out = append(out, Item{Key: k, Value: append([]byte(nil), e.value...), ExpiresAt: e.expiresAt})
+		}
+	}
+	return out
+}
+
+// Replace discards all current entries and loads items.
+func (s *Store) Replace(items []Item) {
+	m := make(map[string]entry, len(items))
+	for _, it := range items {
+		m[it.Key] = entry{value: it.Value, expiresAt: it.ExpiresAt}
+	}
+	s.mu.Lock()
+	s.data = m
+	s.mu.Unlock()
+}

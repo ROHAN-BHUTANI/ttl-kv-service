@@ -1,0 +1,12 @@
+{"label":"standalone put c=1","op":"put","concurrency":1,"seconds":10.000471,"ok":117751,"errors":0,"ops_per_sec":11774.54541891077,"p50_ms":0,"p99_ms":0.563,"max_ms":1.626}
+{"label":"standalone put c=16","op":"put","concurrency":16,"seconds":10.0002845,"ok":464144,"errors":0,"ops_per_sec":46413.07954788687,"p50_ms":0.51,"p99_ms":1.327,"max_ms":6.311}
+{"label":"standalone get c=16","op":"get","concurrency":16,"seconds":10.0000712,"ok":287829,"errors":0,"ops_per_sec":28782.69506721112,"p50_ms":0.558,"p99_ms":2.171,"max_ms":9.712}
+{"label":"standalone get c=16 -stale","op":"get","concurrency":16,"seconds":10.0014642,"ok":294552,"errors":0,"ops_per_sec":29450.88780100818,"p50_ms":0.558,"p99_ms":2.031,"max_ms":17.38}
+{"label":"raft-1node put c=1","op":"put","concurrency":1,"seconds":10.0002271,"ok":5022,"errors":0,"ops_per_sec":502.1885952970008,"p50_ms":1.616,"p99_ms":9.078,"max_ms":62.164}
+{"label":"raft-1node put c=16","op":"put","concurrency":16,"seconds":10.0003686,"ok":29940,"errors":0,"ops_per_sec":2993.8896452276767,"p50_ms":5.058,"p99_ms":11.292,"max_ms":21.48}
+{"label":"raft-1node get c=16","op":"get","concurrency":16,"seconds":10.0003287,"ok":224770,"errors":0,"ops_per_sec":22476.26120529418,"p50_ms":0.578,"p99_ms":2.682,"max_ms":90.785}
+{"label":"raft-1node get c=16 -stale","op":"get","concurrency":16,"seconds":10.0003779,"ok":211924,"errors":0,"ops_per_sec":21191.599169467387,"p50_ms":0.574,"p99_ms":3.14,"max_ms":254.254}
+{"label":"raft-3node put c=1","op":"put","concurrency":1,"seconds":10.0013224,"ok":735,"errors":75,"ops_per_sec":73.49028164515525,"p50_ms":4.844,"p99_ms":21.944,"max_ms":594.442}
+{"label":"raft-3node put c=16","op":"put","concurrency":16,"seconds":10.0093902,"ok":3995,"errors":0,"ops_per_sec":399.12521344207363,"p50_ms":15.933,"p99_ms":923.108,"max_ms":1464.088}
+{"label":"raft-3node get c=16","op":"get","concurrency":16,"seconds":10.0000256,"ok":34457,"errors":0,"ops_per_sec":3445.691179030581,"p50_ms":2.165,"p99_ms":46.862,"max_ms":168.203}
+{"label":"raft-3node get c=16 -stale","op":"get","concurrency":16,"seconds":10.0021907,"ok":28302,"errors":0,"ops_per_sec":2829.580123882261,"p50_ms":2.103,"p99_ms":54.997,"max_ms":317.556}

@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"expvar"
@@ -23,16 +24,65 @@ var (
 	errCount = expvar.NewInt("errors_total")
 )
 
-// Server wires HTTP routes to a Store.
-type Server struct {
-	store *store.Store
-	ready atomic.Bool
+// Backend is what the HTTP layer needs from a data store. The standalone
+// server uses an in-process store; the replicated server uses a Raft node.
+type Backend interface {
+	Put(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	// Get with stale=false must be linearizable; stale=true may be served
+	// from local state that lags the leader.
+	Get(ctx context.Context, key string, stale bool) ([]byte, bool, error)
+	Delete(ctx context.Context, key string) (bool, error)
 }
 
-func New(s *store.Store) *Server {
-	srv := &Server{store: s}
+// NotLeaderError tells the HTTP layer to redirect the client. LeaderHTTP is
+// the leader's base URL, or empty when no leader is currently known.
+type NotLeaderError struct{ LeaderHTTP string }
+
+func (e *NotLeaderError) Error() string { return "not the leader" }
+
+// Server wires HTTP routes to a Backend.
+type Server struct {
+	backend Backend
+	ready   atomic.Bool
+}
+
+// New serves a standalone, non-replicated store.
+func New(s *store.Store) *Server { return NewWithBackend(localBackend{s}) }
+
+// NewWithBackend serves any Backend.
+func NewWithBackend(b Backend) *Server {
+	srv := &Server{backend: b}
 	srv.ready.Store(true)
 	return srv
+}
+
+type localBackend struct{ s *store.Store }
+
+func (l localBackend) Put(_ context.Context, k string, v []byte, ttl time.Duration) error {
+	l.s.Set(k, v, ttl)
+	return nil
+}
+
+func (l localBackend) Get(_ context.Context, k string, _ bool) ([]byte, bool, error) {
+	v, ok := l.s.Get(k)
+	return v, ok, nil
+}
+
+func (l localBackend) Delete(_ context.Context, k string) (bool, error) {
+	return l.s.Delete(k), nil
+}
+
+// backendError maps a Backend failure to a response: redirect to the leader,
+// or 503 so the client retries.
+func backendError(w http.ResponseWriter, r *http.Request, err error) {
+	var nl *NotLeaderError
+	if errors.As(err, &nl) && nl.LeaderHTTP != "" {
+		errCount.Add(1)
+		http.Redirect(w, r, nl.LeaderHTTP+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+		return
+	}
+	w.Header().Set("Retry-After", "1")
+	httpError(w, err.Error(), http.StatusServiceUnavailable)
 }
 
 // SetReady flips the readiness signal (used during graceful shutdown so the
@@ -117,12 +167,19 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "could not read request body", http.StatusBadRequest)
 		return
 	}
-	s.store.Set(key, body, ttl)
+	if err := s.backend.Put(r.Context(), key, body, ttl); err != nil {
+		backendError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.store.Get(r.PathValue("key"))
+	v, ok, err := s.backend.Get(r.Context(), r.PathValue("key"), r.URL.Query().Get("stale") == "true")
+	if err != nil {
+		backendError(w, r, err)
+		return
+	}
 	if !ok {
 		httpError(w, "key not found", http.StatusNotFound)
 		return
@@ -132,7 +189,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) del(w http.ResponseWriter, r *http.Request) {
-	if !s.store.Delete(r.PathValue("key")) {
+	ok, err := s.backend.Delete(r.Context(), r.PathValue("key"))
+	if err != nil {
+		backendError(w, r, err)
+		return
+	}
+	if !ok {
 		httpError(w, "key not found", http.StatusNotFound)
 		return
 	}
