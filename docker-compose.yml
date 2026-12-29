@@ -1,0 +1,32 @@
+# 3-node replicated cluster. Clients on the host use localhost:8081-8083;
+# any node answers, followers redirect (307) to the leader's URL.
+x-node: &node
+  build: .
+  restart: "no"
+  environment: &env
+    ADDR: ":8080"
+    RAFT_BIND: "0.0.0.0:7000"
+    DATA_DIR: /data
+    PEERS: "n1=n1:7000=http://localhost:8081,n2=n2:7000=http://localhost:8082,n3=n3:7000=http://localhost:8083"
+
+services:
+  n1:
+    <<: *node
+    environment: {<<: *env, NODE_ID: n1}
+    ports: ["8081:8080"]
+    volumes: ["n1-data:/data"]
+  n2:
+    <<: *node
+    environment: {<<: *env, NODE_ID: n2}
+    ports: ["8082:8080"]
+    volumes: ["n2-data:/data"]
+  n3:
+    <<: *node
+    environment: {<<: *env, NODE_ID: n3}
+    ports: ["8083:8080"]
+    volumes: ["n3-data:/data"]
+
+volumes:
+  n1-data:
+  n2-data:
+  n3-data:

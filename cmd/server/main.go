@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ROHAN-BHUTANI/ttl-kv-service/internal/api"
+	"github.com/ROHAN-BHUTANI/ttl-kv-service/internal/cluster"
 	"github.com/ROHAN-BHUTANI/ttl-kv-service/internal/store"
 )
 
@@ -20,6 +22,29 @@ func main() {
 	addr := getenv("ADDR", ":8080")
 	st := store.New()
 	srv := api.New(st)
+	// With PEERS set the node joins a Raft cluster; without it the server is
+	// the original standalone, non-replicated store.
+	if peers := os.Getenv("PEERS"); peers != "" {
+		ps, err := parsePeers(peers)
+		if err != nil {
+			log.Error("bad PEERS", "err", err)
+			os.Exit(1)
+		}
+		node, err := cluster.New(cluster.Config{
+			ID:        os.Getenv("NODE_ID"),
+			Peers:     ps,
+			BindAddr:  getenv("RAFT_BIND", ""),
+			DataDir:   os.Getenv("DATA_DIR"),
+			Store:     st,
+			LogOutput: os.Stderr,
+		})
+		if err != nil {
+			log.Error("cluster start failed", "err", err)
+			os.Exit(1)
+		}
+		defer node.Close()
+		srv = api.NewWithBackend(node)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -60,4 +85,17 @@ func getenv(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// parsePeers parses "id=raftHost:port=http://httpHost:port,..." .
+func parsePeers(s string) ([]cluster.Peer, error) {
+	var out []cluster.Peer
+	for _, item := range strings.Split(s, ",") {
+		f := strings.SplitN(strings.TrimSpace(item), "=", 3)
+		if len(f) != 3 || f[0] == "" || f[1] == "" || f[2] == "" {
+			return nil, errors.New("want id=raftAddr=httpURL, got " + item)
+		}
+		out = append(out, cluster.Peer{ID: f[0], RaftAddr: f[1], HTTPAddr: f[2]})
+	}
+	return out, nil
 }
